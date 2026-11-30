@@ -1,4 +1,5 @@
 ﻿import functools
+import os
 import requests
 import threading
 import time
@@ -7,6 +8,14 @@ from requests.exceptions import RequestException
 from .serializer import serialize
 from .config import get_config
 from .magic_future import MagicFuture
+
+
+def _api_auth_headers() -> dict:
+    """X-TRON-AUTH header for TRON_API_AUTH_TOKEN, the access control on
+    queue_server.py's /submit (see that file) -- empty dict (no header)
+    when unset, matching that endpoint's own open-by-default contract."""
+    token = os.environ.get("TRON_API_AUTH_TOKEN")
+    return {"X-TRON-AUTH": token} if token else {}
 
 
 def _local_hardware_can_satisfy(requires_gpu: bool, required_memory_gb) -> tuple[bool, str | None]:
@@ -161,6 +170,7 @@ def remote(fn=None, local_first: bool = True, **default_resources):
                 r = requests.post(
                     f"{queue_url}/submit",
                     json=submit_payload,
+                    headers=_api_auth_headers(),
                     timeout=10
                 )
                 r.raise_for_status()

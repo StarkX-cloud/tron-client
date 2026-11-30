@@ -191,8 +191,12 @@ def register_worker():
         "location": LOCATION,
         "metadata": {"bootstrap": "tron-node", "runtime": "python"},
     }
+    api_auth_token = os.environ.get("TRON_API_AUTH_TOKEN")
+    api_auth_headers = {"X-TRON-AUTH": api_auth_token} if api_auth_token else {}
     try:
-        resp = requests.post(f"{TRON_MASTER_URL}/register_worker", json=payload, timeout=10)
+        resp = requests.post(
+            f"{TRON_MASTER_URL}/register_worker", json=payload, headers=api_auth_headers, timeout=10
+        )
         resp.raise_for_status()
         data = resp.json()
         auth_token = data.get("auth_token")

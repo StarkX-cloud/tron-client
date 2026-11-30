@@ -181,13 +181,25 @@ training_sessions = TrainingSessionRegistry()
 # so existing tests and the loopback example are unaffected.
 TRAINING_AUTH_TOKEN = os.environ.get("TRON_TRAINING_AUTH_TOKEN") or None
 
+# Auth for the core job API: /submit (ships arbitrary cloudpickle code to
+# run on a worker) and /register_worker|/register (admits a new worker
+# into the pool, which then receives jobs). Both had zero access control
+# until this — anyone who found the master's URL could submit code for
+# this project's own workers to execute, or register a fake/malicious
+# worker to start receiving real jobs. This is a separate token/scope
+# from TRON_TRAINING_AUTH_TOKEN (the distributed-training wire path) —
+# a deployment may want one without the other, e.g. a trusted-internal
+# training pool that still wants to lock down who can submit ad-hoc
+# @tron.remote jobs.
+API_AUTH_TOKEN = os.environ.get("TRON_API_AUTH_TOKEN") or None
 
-def _require_training_auth(request: Request) -> None:
-    """FastAPI dependency guarding every /training/session* and
-    /training/outcomes route. Fail-CLOSED when a secret is configured: a
-    missing or wrong header is always a 401, never silently let through
-    because the caller happened to omit the header — that's the exact bug
-    fixed in /heartbeat below, and it would be no less real here.
+
+def _check_tron_auth_header(request: Request, token: str) -> None:
+    """Shared fail-CLOSED check behind both TRON_TRAINING_AUTH_TOKEN and
+    TRON_API_AUTH_TOKEN: a missing or wrong X-TRON-AUTH header is always a
+    401, never silently let through because the caller happened to omit
+    the header — that's the exact bug fixed in /heartbeat below, and it
+    would be no less real here.
 
     Also refuses a request that arrived over plain HTTP. TLS is normally
     terminated in front of this process (Render's edge, or any reverse
@@ -201,8 +213,6 @@ def _require_training_auth(request: Request) -> None:
     http — a bare loopback request in local dev/tests carries no such
     header at all and is unaffected.
     """
-    if not TRAINING_AUTH_TOKEN:
-        return
     forwarded_proto = request.headers.get("x-forwarded-proto", "")
     if forwarded_proto.split(",")[0].strip().lower() == "http":
         raise HTTPException(
@@ -211,8 +221,26 @@ def _require_training_auth(request: Request) -> None:
                    "— the token would cross the wire in cleartext; use HTTPS",
         )
     supplied = request.headers.get("X-TRON-AUTH")
-    if not supplied or not hmac.compare_digest(supplied, TRAINING_AUTH_TOKEN):
+    if not supplied or not hmac.compare_digest(supplied, token):
         raise HTTPException(status_code=401, detail="missing or invalid X-TRON-AUTH token")
+
+
+def _require_training_auth(request: Request) -> None:
+    """FastAPI dependency guarding every /training/session* and
+    /training/outcomes route. No-op (open) when TRON_TRAINING_AUTH_TOKEN
+    isn't set — the local-dev/test default."""
+    if not TRAINING_AUTH_TOKEN:
+        return
+    _check_tron_auth_header(request, TRAINING_AUTH_TOKEN)
+
+
+def _require_api_auth(request: Request) -> None:
+    """FastAPI dependency guarding /submit and /register_worker|/register.
+    No-op (open) when TRON_API_AUTH_TOKEN isn't set — the local-dev/test
+    default, so existing tests and the loopback example are unaffected."""
+    if not API_AUTH_TOKEN:
+        return
+    _check_tron_auth_header(request, API_AUTH_TOKEN)
 
 # Persisted alongside the spine; each finished training session appends one
 # TrainingOutcome (accuracy delta vs. untrained init, over total local steps).
@@ -317,7 +345,7 @@ def get_session(session_id: str):
 # WORKERS
 # =========================
 
-@app.post("/register_worker")
+@app.post("/register_worker", dependencies=[Depends(_require_api_auth)])
 def register_worker(worker: dict):
 
     worker_name = worker.get("name") or str(uuid.uuid4().hex[:8])
@@ -344,7 +372,7 @@ def register_worker(worker: dict):
     }
 
 
-@app.post("/register")
+@app.post("/register", dependencies=[Depends(_require_api_auth)])
 def register(worker: dict):
     """Compatibility alias for older worker bootstraps."""
     return register_worker(worker)
@@ -470,7 +498,7 @@ def heartbeat_alias(payload: dict):
 # SUBMIT JOB
 # =========================
 
-@app.post("/submit")
+@app.post("/submit", dependencies=[Depends(_require_api_auth)])
 def submit(job: dict):
 
     job_id = str(uuid.uuid4())

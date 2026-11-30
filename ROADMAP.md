@@ -434,6 +434,38 @@ technical design behind each phase.
   larger, different feature) — and it does not defend against a caller
   who holds a valid token but sends bad data on purpose. The master also
   still remains a single process with no replication.
+- [x] **(2026-11-30) Closed the equivalent auth gap on the core job
+  API** — found while scoping what a real outside pilot would actually
+  need. `/submit` (ships arbitrary cloudpickle code to a worker) and
+  `/register_worker`/`/register` (admits a new worker into the pool)
+  had zero access control, same class of gap as the training-wire path
+  above but on the path every `@tron.remote` call and `tron_router`
+  hand-off actually uses. `TRON_API_AUTH_TOKEN`, set on the master, now
+  guards those three routes with the same fail-closed `X-TRON-AUTH` +
+  plain-HTTP-refusal check (`_check_tron_auth_header`, shared with
+  `_require_training_auth` after a small refactor — one check, two
+  independent token scopes, since a deployment may want training-wire
+  auth without API auth or vice versa). `tron/remote.py`, `worker.py`'s
+  `register_worker()`, and `tron_router/handoff.py`'s `submit_to_pool`
+  all send the header when `TRON_API_AUTH_TOKEN` is set in their own
+  environment, open (no header) when it isn't — existing tests and the
+  loopback example are unaffected either way. Tests:
+  `tests/test_api_auth.py` (11 cases — open by default, 401 on missing/
+  wrong token once configured on both guarded routes and the `/register`
+  alias, plain-HTTP-with-correct-token still rejected, the two token
+  scopes don't satisfy each other, and the already-guarded heartbeat/
+  status routes are unaffected).
+  **Still not done:** `/heartbeat`'s own per-worker token (issued at
+  registration) and the read-only routes (`/workers`, `/topology`,
+  `/status/{id}`, `/result/{id}`, `/spine/*`) are untouched by this —
+  a job's result is still readable by anyone with the URL and a job id,
+  which matters once a real customer's job output could be sensitive.
+  No multi-tenancy either: every job still shares one queue/log, so this
+  closes "can a stranger submit code or join as a worker," not "can two
+  different customers' jobs be kept apart from each other" — both real
+  gaps named directly in
+  [writeup/strategic-recommendation-compute-intelligence-layer.md](writeup/strategic-recommendation-compute-intelligence-layer.md)'s
+  pilot-readiness assessment, neither addressed here.
 - [x] Built a concrete telecom demo on top of all of the above, instead
   of continuing general-purpose hardening — the honest gap wasn't more
   mechanism, it was that nothing here was pointed at a problem a telecom

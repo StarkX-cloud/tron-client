@@ -16,6 +16,7 @@ import requests
 from requests.exceptions import RequestException
 
 from tron.magic_future import MagicFuture
+from tron.remote import _api_auth_headers
 from tron.serializer import serialize
 
 from .decision import DEFAULT_MASTER_URL, JobRequest, PlacementDecision
@@ -83,7 +84,9 @@ def submit_to_pool(
         submit_payload["required_memory_gb"] = required_memory_gb
 
     try:
-        response = requests.post(f"{url}/submit", json=submit_payload, timeout=timeout_seconds)
+        response = requests.post(
+            f"{url}/submit", json=submit_payload, headers=_api_auth_headers(), timeout=timeout_seconds
+        )
         response.raise_for_status()
         data = response.json()
     except RequestException as exc:
