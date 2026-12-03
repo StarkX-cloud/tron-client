@@ -1,6 +1,7 @@
 import hashlib
 import multiprocessing
 import os
+import threading
 import time
 import uuid
 import json
@@ -392,6 +393,30 @@ def execute_job(job):
         return {"status": "error", "error": str(exc)}
 
 
+def _heartbeat_while_busy(auth_token, gpu_available, stop_event, interval_seconds=5.0):
+    """Keep sending real heartbeats while a job is executing.
+
+    Found live, running a real 45s job across two real separate Linode
+    nodes: the main loop below previously only called heartbeat() in its
+    "idle" branch -- a worker executing a job (even a perfectly healthy
+    one) never heartbeat at all until the job finished. queue_server.py's
+    watchdog marks a worker dead after HEARTBEAT_TIMEOUT_SECONDS == 20s of
+    silence (see queue_server.py), so ANY job taking longer than ~20s got
+    its own healthy worker declared dead, its job requeued to another
+    worker out from under it, and -- since the original worker kept
+    running and eventually reported completion anyway -- a duplicate
+    re-execution of the same job. This thread runs alongside
+    execute_job's blocking subprocess wait (interval well under the 20s
+    timeout) so a worker busy on a real job keeps proving it's alive,
+    exactly like the idle branch already did.
+    """
+    while not stop_event.wait(interval_seconds):
+        try:
+            heartbeat(auth_token, gpu_available=gpu_available)
+        except Exception:
+            pass
+
+
 def main():
     auth_token = load_auth_token()
     if not auth_token:
@@ -424,7 +449,18 @@ def main():
                 # nodes end-to-end -- no test exercised this exact line.
                 job_id = job.get("id")
                 start = time.time()
-                result = execute_job(job)
+                stop_heartbeat = threading.Event()
+                heartbeat_thread = threading.Thread(
+                    target=_heartbeat_while_busy,
+                    args=(auth_token, gpu_available, stop_heartbeat),
+                    daemon=True,
+                )
+                heartbeat_thread.start()
+                try:
+                    result = execute_job(job)
+                finally:
+                    stop_heartbeat.set()
+                    heartbeat_thread.join(timeout=5)
                 report_complete(auth_token, job_id, result, max(0.1, time.time() - start))
             else:
                 if idle_ticks % BANDWIDTH_PROBE_EVERY == 0:
