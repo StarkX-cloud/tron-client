@@ -101,7 +101,7 @@ def submit_to_pool(
 
     def status_fn(jid: str) -> dict:
         try:
-            resp = requests.get(f"{url}/status/{jid}", timeout=5)
+            resp = requests.get(f"{url}/status/{jid}", headers=_api_auth_headers(), timeout=5)
             return resp.json()
         except Exception as exc:  # noqa: BLE001 - surfaced through MagicFuture.status()
             return {"status": "error", "error": str(exc)}

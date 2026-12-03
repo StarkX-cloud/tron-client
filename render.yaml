@@ -28,3 +28,10 @@ services:
                      # to lock down /submit and /register_worker (anyone
                      # with this URL could otherwise submit code or join as
                      # a worker); unset = open (dev default)
+      - key: TRON_TENANTS
+        sync: false  # set in the Render dashboard, not committed — real
+                     # multi-tenant isolation, "key1:tenant_a,key2:tenant_b".
+                     # Takes over from TRON_API_AUTH_TOKEN for /submit and
+                     # /register_worker when set (the two are mutually
+                     # exclusive — see queue_server.py's TENANT_KEYS comment);
+                     # unset = single shared tenant (dev default)

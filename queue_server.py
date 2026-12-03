@@ -193,15 +193,33 @@ TRAINING_AUTH_TOKEN = os.environ.get("TRON_TRAINING_AUTH_TOKEN") or None
 # @tron.remote jobs.
 API_AUTH_TOKEN = os.environ.get("TRON_API_AUTH_TOKEN") or None
 
+# Multi-tenant identity: TRON_TENANTS ("key1:acme,key2:other_co") lets
+# several real customers share one TRON deployment while keeping their
+# jobs, workers and results from crossing into each other's hands. Each
+# entry's key both authenticates (the same role TRON_API_AUTH_TOKEN
+# already played) and names the caller's tenant_id. The two forms are
+# mutually exclusive on purpose, not layered: when TRON_TENANTS is set
+# it is the whole access list for these routes and TRON_API_AUTH_TOKEN
+# is ignored for them — running both at once would silently create a
+# second, un-isolated caller (anyone with the flat token, tagged with no
+# tenant_id of their own) that the tenant boundary below doesn't cover.
+# Unset entirely (the local-dev/test default): every caller resolves to
+# DEFAULT_TENANT_ID, which is this server's original single-tenant
+# behavior, byte-for-byte unchanged.
+TENANT_KEYS: dict = {}
+for _pair in (os.environ.get("TRON_TENANTS") or "").split(","):
+    _pair = _pair.strip()
+    if not _pair:
+        continue
+    _key, _, _tenant_id = _pair.partition(":")
+    if _key and _tenant_id:
+        TENANT_KEYS[_key] = _tenant_id
 
-def _check_tron_auth_header(request: Request, token: str) -> None:
-    """Shared fail-CLOSED check behind both TRON_TRAINING_AUTH_TOKEN and
-    TRON_API_AUTH_TOKEN: a missing or wrong X-TRON-AUTH header is always a
-    401, never silently let through because the caller happened to omit
-    the header — that's the exact bug fixed in /heartbeat below, and it
-    would be no less real here.
+DEFAULT_TENANT_ID = "default"
 
-    Also refuses a request that arrived over plain HTTP. TLS is normally
+
+def _refuse_if_plain_http(request: Request) -> None:
+    """Refuses a request that arrived over plain HTTP. TLS is normally
     terminated in front of this process (Render's edge, or any reverse
     proxy) — the process itself only ever sees plain HTTP internally — so
     the standard signal for "what scheme did the original client actually
@@ -211,8 +229,7 @@ def _check_tron_auth_header(request: Request, token: str) -> None:
     request through anyway would make the auth token itself the weak
     point. Only enforced when that header is present and explicitly says
     http — a bare loopback request in local dev/tests carries no such
-    header at all and is unaffected.
-    """
+    header at all and is unaffected."""
     forwarded_proto = request.headers.get("x-forwarded-proto", "")
     if forwarded_proto.split(",")[0].strip().lower() == "http":
         raise HTTPException(
@@ -220,6 +237,15 @@ def _check_tron_auth_header(request: Request, token: str) -> None:
             detail="refusing to check X-TRON-AUTH over plain HTTP (X-Forwarded-Proto: http) "
                    "— the token would cross the wire in cleartext; use HTTPS",
         )
+
+
+def _check_tron_auth_header(request: Request, token: str) -> None:
+    """Shared fail-CLOSED check behind TRON_TRAINING_AUTH_TOKEN and the
+    single-shared-secret form of TRON_API_AUTH_TOKEN: a missing or wrong
+    X-TRON-AUTH header is always a 401, never silently let through
+    because the caller happened to omit the header — that's the exact bug
+    fixed in /heartbeat below, and it would be no less real here."""
+    _refuse_if_plain_http(request)
     supplied = request.headers.get("X-TRON-AUTH")
     if not supplied or not hmac.compare_digest(supplied, token):
         raise HTTPException(status_code=401, detail="missing or invalid X-TRON-AUTH token")
@@ -235,12 +261,37 @@ def _require_training_auth(request: Request) -> None:
 
 
 def _require_api_auth(request: Request) -> None:
-    """FastAPI dependency guarding /submit and /register_worker|/register.
-    No-op (open) when TRON_API_AUTH_TOKEN isn't set — the local-dev/test
-    default, so existing tests and the loopback example are unaffected."""
+    """FastAPI dependency guarding /submit, /register_worker|/register,
+    and /status|/result. No-op (open) when neither TRON_TENANTS nor
+    TRON_API_AUTH_TOKEN is set — the local-dev/test default, so existing
+    tests and the loopback example are unaffected. When TRON_TENANTS is
+    set, any key not in it is rejected outright, even if it happens to
+    equal TRON_API_AUTH_TOKEN — see TENANT_KEYS above for why the two
+    forms don't mix."""
+    if TENANT_KEYS:
+        _refuse_if_plain_http(request)
+        supplied = request.headers.get("X-TRON-AUTH")
+        if not supplied or supplied not in TENANT_KEYS:
+            raise HTTPException(status_code=401, detail="missing or invalid X-TRON-AUTH token")
+        return
     if not API_AUTH_TOKEN:
         return
     _check_tron_auth_header(request, API_AUTH_TOKEN)
+
+
+def _resolve_tenant(request: Request) -> str:
+    """The caller's tenant_id, derived from the same X-TRON-AUTH header
+    _require_api_auth already validated — always used as a sibling
+    dependency alongside it, never on its own, since an unauthenticated
+    resolution would be meaningless. Resolves to DEFAULT_TENANT_ID
+    whenever TRON_TENANTS isn't configured (today's only real deployment),
+    so every job/worker still gets a tenant_id to filter on even in the
+    single-tenant case — the matching/lookup code below never has to
+    special-case "no tenant configured" separately from "exactly one
+    tenant" configured."""
+    if not TENANT_KEYS:
+        return DEFAULT_TENANT_ID
+    return TENANT_KEYS.get(request.headers.get("X-TRON-AUTH"), DEFAULT_TENANT_ID)
 
 # Persisted alongside the spine; each finished training session appends one
 # TrainingOutcome (accuracy delta vs. untrained init, over total local steps).
@@ -346,7 +397,7 @@ def get_session(session_id: str):
 # =========================
 
 @app.post("/register_worker", dependencies=[Depends(_require_api_auth)])
-def register_worker(worker: dict):
+def register_worker(worker: dict, tenant_id: str = Depends(_resolve_tenant)):
 
     worker_name = worker.get("name") or str(uuid.uuid4().hex[:8])
     auth_token = str(uuid.uuid4().hex)
@@ -355,6 +406,15 @@ def register_worker(worker: dict):
         workers[worker_name] = {
             "name": worker_name,
             "auth_token": auth_token,
+            # Which tenant this worker belongs to — set once at
+            # registration from the caller's own authenticated identity,
+            # never from a client-supplied field. _run_match_cycle and
+            # /next_job's local fallback both filter on this so a job
+            # from one tenant can never be handed to another tenant's
+            # worker. DEFAULT_TENANT_ID (TRON_TENANTS unset) means every
+            # worker and job share one group — today's original
+            # single-tenant behavior, unchanged.
+            "tenant_id": tenant_id,
             "gpu": worker.get("gpu") or worker.get("capabilities", {}).get("gpu", False),
             "gpu_name": worker.get("gpu_name"),
             "memory_gb": worker.get("memory_gb") or worker.get("capabilities", {}).get("memory_gb", 4),
@@ -373,9 +433,9 @@ def register_worker(worker: dict):
 
 
 @app.post("/register", dependencies=[Depends(_require_api_auth)])
-def register(worker: dict):
+def register(worker: dict, tenant_id: str = Depends(_resolve_tenant)):
     """Compatibility alias for older worker bootstraps."""
-    return register_worker(worker)
+    return register_worker(worker, tenant_id)
 
 
 @app.post("/heartbeat/{worker_name}")
@@ -499,12 +559,17 @@ def heartbeat_alias(payload: dict):
 # =========================
 
 @app.post("/submit", dependencies=[Depends(_require_api_auth)])
-def submit(job: dict):
+def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
 
     job_id = str(uuid.uuid4())
 
     raw_job = {
         "id": job_id,
+        # Whose job this is, from the submitter's own authenticated
+        # identity — never a client-supplied field. The matcher and
+        # /next_job's local fallback both refuse to hand this job to a
+        # worker registered under a different tenant_id.
+        "tenant_id": tenant_id,
         "task_type": job.get("task_type", "remote"),
         "prompt": job.get("prompt", ""),
         "priority": int(job.get("priority", 1)),
@@ -555,6 +620,7 @@ def submit(job: dict):
             "status": "queued",
             "submitted_at": time.time(),
             "fn_hash": fn_artifact.artifact_id,
+            "tenant_id": tenant_id,
         }
 
     emit(job_id, "queued", {"fn_hash": fn_artifact.artifact_id, "input_hashes": []})
@@ -984,6 +1050,8 @@ def next_job(worker_name: str):
         if worker_name not in workers:
             return {"job": None}
 
+        worker_tenant = workers[worker_name].get("tenant_id", DEFAULT_TENANT_ID)
+
         # Phase 2b: if the periodic match step (tron/spine/matcher.py)
         # already decided this worker should get a specific job — having
         # considered it against every other idle worker and every queued
@@ -993,6 +1061,14 @@ def next_job(worker_name: str):
         # for the same job, because each worker's /next_job call only
         # ever sees its own queue view.
         matched = pending_assignment.pop(worker_name, None)
+        # Defense in depth: _run_match_cycle groups by tenant before ever
+        # calling the matcher, so this should never actually mismatch —
+        # but a job this consequential (a different tenant's code running
+        # on this worker) is worth checking again here rather than only
+        # trusting the one place upstream that's supposed to prevent it.
+        if matched is not None and matched.get("tenant_id", DEFAULT_TENANT_ID) != worker_tenant:
+            job_queue.append(matched)
+            matched = None
         if matched is not None:
             claimed_job = matched
             job_id = _claim_job(worker_name, claimed_job)
@@ -1013,6 +1089,9 @@ def next_job(worker_name: str):
                 job = entry["job"]
 
                 if entry.get("delay") == 1:
+                    continue
+
+                if job.get("tenant_id", DEFAULT_TENANT_ID) != worker_tenant:
                     continue
 
                 try:
@@ -1157,7 +1236,28 @@ def _run_match_cycle():
         if not idle_workers:
             return
 
-        assignments = match_jobs_to_workers(list(job_queue), idle_workers, topology, outcome_log=training_outcomes)
+        # Multi-tenant isolation: match within each tenant's own jobs and
+        # workers only — tenant A's job must never be matched to tenant
+        # B's worker. Grouping first and calling the existing matcher once
+        # per group keeps tron/spine/matcher.py itself untouched; jobs and
+        # workers with no tenant configured (TRON_TENANTS unset) all fall
+        # into one DEFAULT_TENANT_ID group, identical to the original
+        # single-tenant behavior.
+        jobs_by_tenant = defaultdict(list)
+        for job in job_queue:
+            jobs_by_tenant[job.get("tenant_id", DEFAULT_TENANT_ID)].append(job)
+        workers_by_tenant = defaultdict(dict)
+        for name, w in idle_workers.items():
+            workers_by_tenant[w.get("tenant_id", DEFAULT_TENANT_ID)][name] = w
+
+        assignments = []
+        for tenant_id, tenant_jobs in jobs_by_tenant.items():
+            tenant_workers = workers_by_tenant.get(tenant_id)
+            if not tenant_workers:
+                continue
+            assignments.extend(
+                match_jobs_to_workers(tenant_jobs, tenant_workers, topology, outcome_log=training_outcomes)
+            )
         for job_id, worker_name in assignments:
             index = next((i for i, j in enumerate(job_queue) if j["id"] == job_id), None)
             if index is None:
@@ -1287,14 +1387,25 @@ async def stream(job_id: str):
 # STATUS / RESULT
 # =========================
 
-@app.get("/status/{job_id}")
-def status(job_id: str):
-    return job_store.get(job_id, {"status": "not_found"})
+def _job_for_tenant(job_id: str, tenant_id: str) -> dict:
+    """A job's status/result — but only to the tenant that submitted it.
+    Returns the same "not_found" shape for a job that genuinely doesn't
+    exist and one that belongs to someone else, so this never confirms
+    another tenant's job id even exists."""
+    job = job_store.get(job_id)
+    if job is None or job.get("tenant_id", DEFAULT_TENANT_ID) != tenant_id:
+        return {"status": "not_found"}
+    return job
 
 
-@app.get("/result/{job_id}")
-def result(job_id: str):
-    return job_store.get(job_id, {"status": "not_found"})
+@app.get("/status/{job_id}", dependencies=[Depends(_require_api_auth)])
+def status(job_id: str, tenant_id: str = Depends(_resolve_tenant)):
+    return _job_for_tenant(job_id, tenant_id)
+
+
+@app.get("/result/{job_id}", dependencies=[Depends(_require_api_auth)])
+def result(job_id: str, tenant_id: str = Depends(_resolve_tenant)):
+    return _job_for_tenant(job_id, tenant_id)
 
 # =========================
 # START

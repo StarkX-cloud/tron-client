@@ -1380,3 +1380,48 @@ technical design behind each phase.
   camera, to surface a bug that would otherwise have quietly corrupted
   every demo, pilot, or production run involving a job longer than 20
   seconds.
+- [x] **(2026-12-04) Real multi-tenant isolation, scoped deliberately:
+  execution and result isolation, not every endpoint.** Until this,
+  `queue_server.py` had exactly one tenant — any two customers sharing
+  a deployment would have had their jobs matched to each other's
+  workers and been able to read each other's job results by id.
+  `TRON_TENANTS` (`"key1:acme,key2:other_co"`, same dashboard-set-secret
+  pattern as `TRON_API_AUTH_TOKEN`) now gives each tenant its own API
+  key that both authenticates and names its `tenant_id`; unset, every
+  caller shares `DEFAULT_TENANT_ID`, the original single-tenant
+  behavior, unchanged. `/submit` and `/register_worker` stamp the
+  caller's real authenticated `tenant_id` onto every job and worker —
+  never a client-supplied field. The actual guarantee is enforced in
+  two places, both of which actually hand a job to a worker:
+  `_run_match_cycle` (the periodic matcher) now groups jobs and idle
+  workers by `tenant_id` *before* calling `tron/spine/matcher.py`'s
+  `match_jobs_to_workers` — unchanged itself, called once per tenant
+  group instead of once globally — and `/next_job`'s local fallback
+  loop skips any job whose `tenant_id` doesn't match the polling
+  worker's own, with a second defense-in-depth check on the
+  periodic-matcher's output too (a mismatch there would mean the
+  grouping above already failed, but a different tenant's code running
+  on your worker is worth checking twice). `/status` and `/result` now
+  require the same auth and return `"not_found"` — not a 403, so a
+  wrong tenant can't even confirm a job id exists — for a job that
+  belongs to someone else. `tron/remote.py`'s and
+  `tron_router/handoff.py`'s status-polling `MagicFuture`s send the
+  auth header now too, needed the moment `/status` stopped being
+  unconditionally open. Tests: `tests/test_multi_tenancy.py` (8 cases —
+  unconfigured behavior unchanged, wrong key is 401, registration/
+  submission tag the right tenant, `/next_job`'s fallback path never
+  crosses tenants, the periodic match cycle never crosses tenants,
+  status/result are tenant-scoped, and a full two-tenant run end to
+  end). Full suite: 406 passing (was 398).
+  **Deliberately not done here, and this matters:** every *read/list*
+  endpoint — `/workers`, `/running`, `/queue`, `/history`,
+  `/active_jobs`, `/topology`, `/spine/events`, `/spine/task/{id}`, and
+  the Grid itself (`/grid/`, which calls several of these) — is still
+  completely process-wide. A tenant with valid credentials for their
+  own jobs can still see every other tenant's worker names, queue
+  contents, job history, and the full execution-spine event log via
+  these routes today. This PR closes "can tenant A's code run on tenant
+  B's machine or read tenant B's job result" — the two things that are
+  actual code execution and data exposure — not "can tenant A see that
+  tenant B exists and what it's doing." That's a real, separate gap,
+  named here rather than glossed over, and the natural next piece.
