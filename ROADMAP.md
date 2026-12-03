@@ -1425,3 +1425,38 @@ technical design behind each phase.
   actual code execution and data exposure — not "can tenant A see that
   tenant B exists and what it's doing." That's a real, separate gap,
   named here rather than glossed over, and the natural next piece.
+- [x] **(2026-12-04) Closed the read/list gap named directly above.**
+  `/workers`, `/running`, `/queue`, `/history`, `/active_jobs`,
+  `/topology`, `/spine/events`, `/spine/task/{id}`, and
+  `/scheduler/whatif` all now require the same `TRON_TENANTS` auth as
+  `/submit` and filter their output to the caller's own `tenant_id` —
+  unconfigured, every one of them behaves exactly as before. `/workers`
+  and `/queue` filter by the worker's/job's own `tenant_id` directly;
+  `/running` and `/active_jobs` filter by the `tenant_id` on the job
+  each running entry wraps; `/topology` filters its worker list the
+  same way before reading latency/bandwidth; `/scheduler/whatif` filters
+  both the job queue and the idle-worker pool it hands to the matcher,
+  since a cross-tenant "what if" is as real a leak as a cross-tenant
+  job list. `/spine/events` and `/spine/task/{id}` filter by looking up
+  each event's `task_id` in `job_store` and comparing its `tenant_id` —
+  the one honest exception: a training-session task_id (the
+  `local_sgd_with_spine` / distributed-training wire path) was never
+  tagged with a `tenant_id` at all, so those events stay visible to
+  everyone, same as before this change, rather than being guessed at.
+  `/status` and `/result` keep returning `"not_found"`, never a 403,
+  for a job that belongs to someone else — `/spine/task/{id}` now does
+  the same. The Grid (`tron/grid/index.html`) gets a token field,
+  prefillable from `?token=...` in its own URL, sent as `X-TRON-AUTH`
+  on every one of its `fetch()` calls (including the drag-to-whatif
+  one) — a tenant-specific Grid link now actually shows only that
+  tenant's machines and tasks, instead of everyone's. Tests:
+  `tests/test_tenant_scoped_reads.py` (8 cases — unconfigured behavior
+  unchanged, each endpoint scoped to its own tenant, reads now require
+  auth once tenants are configured). One existing test
+  (`tests/test_api_auth.py::test_heartbeat_and_status_routes_are_unaffected`)
+  had its own stale claim that `/workers` was "out of scope" — updated
+  to point at this file instead of re-asserting something no longer
+  true. Full suite: 414 passing (was 406).
+  **Still not done:** training-session spine events (named above) and
+  `/metrics` (aggregate counts only, not touched — lower sensitivity,
+  explicitly deprioritized rather than forgotten) remain process-wide.

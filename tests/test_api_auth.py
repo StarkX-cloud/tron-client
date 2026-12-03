@@ -107,15 +107,20 @@ def test_training_token_does_not_satisfy_api_guard(tmp_path, monkeypatch):
     assert _submit(tc, headers={"X-TRON-AUTH": "api-secret"}).status_code == 200
 
 
-def test_heartbeat_and_status_routes_are_unaffected(guarded_client):
-    """TRON_API_AUTH_TOKEN only guards /submit and /register_worker|
-    /register — the heartbeat family already has its own per-worker
-    token mechanism (see queue_server.py's heartbeat()), and read-only
-    routes like /status are out of scope for this fix."""
+def test_heartbeat_route_is_unaffected(guarded_client):
+    """The heartbeat family already has its own per-worker token
+    mechanism (see queue_server.py's heartbeat()) — TRON_API_AUTH_TOKEN
+    doesn't additionally guard it.
+
+    /workers used to be listed here too as "out of scope for this fix" —
+    that changed once tests/test_tenant_scoped_reads.py closed the
+    list-endpoint gap: /workers (and the other read/list routes) now
+    requires the same auth as /submit, since showing every tenant's
+    worker names and job data to anyone with *a* valid key was itself
+    the gap. See that test file for the current coverage of /workers."""
     tc, _ = guarded_client
     headers = {"X-TRON-AUTH": "correct-horse-battery-staple"}
     reg = _register(tc, headers=headers)
     assert reg.status_code == 200
     worker_name = reg.json()["worker_name"]
     assert tc.post(f"/heartbeat/{worker_name}").status_code == 200
-    assert tc.get("/workers").status_code == 200

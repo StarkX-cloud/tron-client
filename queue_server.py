@@ -644,13 +644,21 @@ def metrics():
     }
 
 
-@app.get("/workers")
-def get_workers():
-    return workers
+def _worker_tenant_matches(worker: dict, tenant_id: str) -> bool:
+    return worker.get("tenant_id", DEFAULT_TENANT_ID) == tenant_id
 
 
-@app.get("/topology")
-def get_topology():
+def _job_tenant_matches(job: dict, tenant_id: str) -> bool:
+    return job.get("tenant_id", DEFAULT_TENANT_ID) == tenant_id
+
+
+@app.get("/workers", dependencies=[Depends(_require_api_auth)])
+def get_workers(tenant_id: str = Depends(_resolve_tenant)):
+    return {name: w for name, w in workers.items() if _worker_tenant_matches(w, tenant_id)}
+
+
+@app.get("/topology", dependencies=[Depends(_require_api_auth)])
+def get_topology(tenant_id: str = Depends(_resolve_tenant)):
     """Real measured master<->worker latency/bandwidth -- the same
     numbers match_jobs_to_workers() already uses internally for
     placement (see tron/spine/topology.py), just not previously exposed
@@ -658,7 +666,7 @@ def get_topology():
     field means "never measured yet, or the measurement aged out" -- not
     a fabricated 0."""
     with lock:
-        names = list(workers.keys())
+        names = [name for name, w in workers.items() if _worker_tenant_matches(w, tenant_id)]
     return {
         name: {
             "latency_ms": topology.latency("master", name),
@@ -669,32 +677,59 @@ def get_topology():
     }
 
 
-@app.get("/running")
-def get_running():
-    return running_jobs
+@app.get("/running", dependencies=[Depends(_require_api_auth)])
+def get_running(tenant_id: str = Depends(_resolve_tenant)):
+    return {
+        job_id: entry for job_id, entry in running_jobs.items()
+        if _job_tenant_matches(entry.get("job", {}), tenant_id)
+    }
 
 
-@app.get("/queue")
-def get_queue():
-    return {"queue": job_queue}
+@app.get("/queue", dependencies=[Depends(_require_api_auth)])
+def get_queue(tenant_id: str = Depends(_resolve_tenant)):
+    return {"queue": [j for j in job_queue if _job_tenant_matches(j, tenant_id)]}
 
 
-@app.get("/history")
-def get_history():
-    return {"jobs": list(job_store.values())}
+@app.get("/history", dependencies=[Depends(_require_api_auth)])
+def get_history(tenant_id: str = Depends(_resolve_tenant)):
+    return {"jobs": [j for j in job_store.values() if _job_tenant_matches(j, tenant_id)]}
 
 
-@app.get("/active_jobs")
-def get_active_jobs():
-    return {"active_jobs": list(running_jobs.values())}
+@app.get("/active_jobs", dependencies=[Depends(_require_api_auth)])
+def get_active_jobs(tenant_id: str = Depends(_resolve_tenant)):
+    return {
+        "active_jobs": [
+            entry for entry in running_jobs.values()
+            if _job_tenant_matches(entry.get("job", {}), tenant_id)
+        ]
+    }
 
 # =========================
 # SPINE: replay & recovery
 # =========================
 
-@app.get("/spine/events")
-def spine_events(since_seq: int = 0):
-    """Raw event log tail — this is what the future 3D Grid renders."""
+def _event_tenant_matches(event, tenant_id: str) -> bool:
+    """Whether this spine event is visible to `tenant_id`. Only events
+    whose task_id is a real job this server knows the tenant of (i.e.
+    anything that went through /submit) can actually be checked — a
+    training-session task_id (local_sgd_with_spine, the distributed
+    training wire path) was never tagged with a tenant_id at all, a
+    real gap this doesn't close (see ROADMAP.md). Those are left
+    visible to everyone, same as before this function existed, rather
+    than guessed at."""
+    job = job_store.get(event.task_id)
+    if job is None:
+        return True
+    return _job_tenant_matches(job, tenant_id)
+
+
+@app.get("/spine/events", dependencies=[Depends(_require_api_auth)])
+def spine_events(since_seq: int = 0, tenant_id: str = Depends(_resolve_tenant)):
+    """Raw event log tail — this is what the Grid renders. Filtered to
+    events belonging to the caller's own tenant wherever the event's
+    task_id is a job this server can attribute a tenant to; see
+    _event_tenant_matches for the one real exception (training-session
+    events)."""
     events = list(event_log.replay(since_seq=since_seq))
     return {
         "events": [
@@ -707,13 +742,20 @@ def spine_events(since_seq: int = 0):
                 "node_id": e.node_id,
             }
             for e in events
+            if _event_tenant_matches(e, tenant_id)
         ]
     }
 
 
-@app.get("/spine/task/{job_id}")
-def spine_task(job_id: str):
-    """Full recorded history for one task."""
+@app.get("/spine/task/{job_id}", dependencies=[Depends(_require_api_auth)])
+def spine_task(job_id: str, tenant_id: str = Depends(_resolve_tenant)):
+    """Full recorded history for one task. Returns "not_found" — never a
+    403 — for a job that belongs to a different tenant, same convention
+    as /status and /result: this must not confirm another tenant's job
+    id even exists."""
+    job = job_store.get(job_id)
+    if job is not None and not _job_tenant_matches(job, tenant_id):
+        return {"status": "not_found"}
     events = event_log.events_for(job_id)
     if not events:
         return {"status": "not_found"}
@@ -726,25 +768,29 @@ def spine_task(job_id: str):
     }
 
 
-@app.post("/scheduler/whatif")
-def scheduler_whatif(payload: dict = None):
+@app.post("/scheduler/whatif", dependencies=[Depends(_require_api_auth)])
+def scheduler_whatif(payload: dict = None, tenant_id: str = Depends(_resolve_tenant)):
     """Phase 4 Grid v2: non-destructive "what would the scheduler do if
     this worker's link were different?" Given per-worker latency/bandwidth
     overrides, return the assignment the match step (tron/spine/matcher.py)
     would produce right now, next to the one it produces with no
     overrides. Touches no real state — builds throwaway TopologyMaps and
     runs the matcher against copies of the current queue and idle workers.
-    Drag a worker in /grid/ and this is what it calls.
+    Drag a worker in /grid/ and this is what it calls. Scoped to the
+    caller's own tenant's jobs/workers only, same as /queue and
+    /workers — a what-if across another tenant's machines would be a
+    real information leak, not just a display nicety.
     """
     payload = payload or {}
     overrides = payload.get("overrides", {}) or {}
 
     with lock:
-        jobs = [dict(j) for j in job_queue]
+        jobs = [dict(j) for j in job_queue if _job_tenant_matches(j, tenant_id)]
         now = time.time()
         idle = {
             name: dict(w) for name, w in workers.items()
             if w.get("status") == "idle"
+            and _worker_tenant_matches(w, tenant_id)
             and (now - w.get("last_heartbeat", 0)) <= HEARTBEAT_TIMEOUT_SECONDS
         }
         measured = {

@@ -40,6 +40,7 @@
 <div id="canvas-holder"></div>
 <div id="hud">
   <input id="server-url" type="text" placeholder="http://localhost:9000">
+  <input id="auth-token" type="password" placeholder="tenant token (if required)" style="width:160px">
   <button id="connect-btn">Connect</button>
   <input id="scrubber" type="range" min="0" max="0" value="0" disabled>
   <span id="scrub-label">0 / 0</span>
@@ -327,6 +328,7 @@ window.addEventListener("resize", () => {
 
 const els = {
   serverUrl: document.getElementById("server-url"),
+  authToken: document.getElementById("auth-token"),
   connectBtn: document.getElementById("connect-btn"),
   scrubber: document.getElementById("scrubber"),
   scrubLabel: document.getElementById("scrub-label"),
@@ -458,7 +460,7 @@ renderer.domElement.addEventListener("pointerup", async () => {
   const hypoLatency = radiusToLatency(lastRadius);
   try {
     const res = await fetch(state.serverUrl + "/scheduler/whatif", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json", ...authHeaders() },
       body: JSON.stringify({ overrides: { [name]: { latency_ms: hypoLatency } } }),
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
@@ -487,8 +489,19 @@ function applyScrub() {
   els.scrubLabel.textContent = `${state.scrubIndex} / ${total}`;
 }
 
+// Multi-tenant deployments (TRON_TENANTS, see queue_server.py) require
+// this on every read -- without it, /workers, /spine/events and the
+// rest just scope to DEFAULT_TENANT_ID, same as an unconfigured server.
+// Prefilled from ?token=... in this page's own URL so a tenant-specific
+// Grid link can be shared pre-authenticated; never sent anywhere but
+// this page's own fetches.
+function authHeaders() {
+  const token = (els.authToken.value || "").trim();
+  return token ? { "X-TRON-AUTH": token } : {};
+}
+
 async function fetchJSON(path) {
-  const res = await fetch(state.serverUrl + path);
+  const res = await fetch(state.serverUrl + path, { headers: authHeaders() });
   if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`);
   return res.json();
 }
@@ -562,6 +575,14 @@ els.liveBtn.addEventListener("click", () => {
 els.serverUrl.value = window.location.origin.startsWith("http") && window.location.protocol !== "file:"
   ? window.location.origin
   : "http://localhost:9000";
+
+// ?token=... prefills the tenant auth field, so a tenant-specific Grid
+// link (e.g. "/grid/?token=key-acme") opens pre-authenticated instead
+// of requiring the token to be typed in by hand every time.
+try {
+  const urlToken = new URLSearchParams(window.location.search).get("token");
+  if (urlToken) els.authToken.value = urlToken;
+} catch (e) { /* malformed query string -- leave the field empty, not fatal */ }
 </script>
 </body>
 </html>
