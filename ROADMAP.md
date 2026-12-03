@@ -1347,3 +1347,36 @@ technical design behind each phase.
   narrow, load-dependent window, not noise. Worth treating any future
   intermittent failure the same way before reaching for a longer
   timeout or an admin override as the fix.
+
+- [x] **(2026-12-03) Found and fixed a real, significant reliability bug
+  — not in a test, in an actual live pilot-demo run.** Set up 3 real
+  machines on 3 continents (Newark, Singapore, Fremont, via Linode),
+  pointed two of them at the live Render master as real registered
+  workers, submitted a real 45-second job, and killed one worker
+  mid-job on purpose to film the recovery. It recovered — but the
+  surviving worker's job then got marked dead and requeued *again*,
+  producing a duplicate re-execution, even though that worker was
+  completely healthy and finished the job correctly a few seconds
+  later. Root cause, found by reading `worker.py`'s main loop while
+  this was happening live: it only ever called `heartbeat()` in its
+  *idle* branch. `queue_server.py`'s watchdog (`HEARTBEAT_TIMEOUT_SECONDS
+  = 20.0`) marks a worker dead after 20s of silence — so **any job
+  that takes longer than ~20 seconds was already getting its own
+  perfectly healthy worker declared dead and its job stolen out from
+  under it**, on every single run, for every job over that threshold.
+  This had nothing to do with the dead-worker scenario being tested —
+  it would have fired even with no kill at all.
+  **Fix:** `worker.py`'s `_heartbeat_while_busy` runs a background
+  thread that keeps heartbeating on a 5s interval for the duration of
+  `execute_job`'s blocking subprocess wait, the same way the idle
+  branch already did — a transient heartbeat failure doesn't kill the
+  loop, since that's the one thing standing between a busy worker and
+  a false-dead verdict. 3 new tests
+  (`tests/test_worker_busy_heartbeat.py`); full suite 398 passing (was
+  395). **How this was found is itself the point:** no mocked test, no
+  same-machine simulation, had ever run a job past the 20-second mark
+  through this actual polling loop before — it took a real job, on a
+  real remote machine, over a real network, deliberately killed on
+  camera, to surface a bug that would otherwise have quietly corrupted
+  every demo, pilot, or production run involving a job longer than 20
+  seconds.
