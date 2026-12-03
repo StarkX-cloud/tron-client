@@ -29,6 +29,7 @@ except Exception as import_error:
 import hmac
 import json
 import os
+import secrets
 import time
 import uuid
 import threading
@@ -206,16 +207,47 @@ API_AUTH_TOKEN = os.environ.get("TRON_API_AUTH_TOKEN") or None
 # Unset entirely (the local-dev/test default): every caller resolves to
 # DEFAULT_TENANT_ID, which is this server's original single-tenant
 # behavior, byte-for-byte unchanged.
-TENANT_KEYS: dict = {}
-for _pair in (os.environ.get("TRON_TENANTS") or "").split(","):
-    _pair = _pair.strip()
-    if not _pair:
-        continue
-    _key, _, _tenant_id = _pair.partition(":")
-    if _key and _tenant_id:
-        TENANT_KEYS[_key] = _tenant_id
-
 DEFAULT_TENANT_ID = "default"
+
+# Tenants provisioned at runtime via POST /admin/tenants (see that route)
+# persist here so a new tenant survives a server restart without anyone
+# having to hand-edit TRON_TENANTS and redeploy. TRON_TENANTS itself
+# stays a valid way to seed tenants too (e.g. for a fixed deployment
+# with no need for the admin endpoint) — both are merged into the same
+# in-memory TENANT_KEYS dict below, which every auth/lookup function in
+# this file reads directly, so a runtime-provisioned tenant is live
+# immediately, no restart required.
+_TENANTS_FILE = _SPINE_DIR / "tenants.json"
+
+
+def _load_tenant_keys() -> dict:
+    keys: dict = {}
+    for _pair in (os.environ.get("TRON_TENANTS") or "").split(","):
+        _pair = _pair.strip()
+        if not _pair:
+            continue
+        _key, _, _tenant_id = _pair.partition(":")
+        if _key and _tenant_id:
+            keys[_key] = _tenant_id
+    if _TENANTS_FILE.exists():
+        try:
+            keys.update(json.loads(_TENANTS_FILE.read_text()))
+        except Exception:
+            pass  # corrupt/unreadable file -- fall back to the env-seeded tenants only
+    return keys
+
+
+def _persist_tenant_keys() -> None:
+    """Caller must already hold `lock`. Only the runtime-provisioned
+    tenants are written here, same keys TENANT_KEYS already holds --
+    TRON_TENANTS-seeded entries get re-read from the environment on
+    every restart anyway, so persisting them too would just be a second,
+    potentially stale copy of the same thing."""
+    _TENANTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _TENANTS_FILE.write_text(json.dumps(TENANT_KEYS))
+
+
+TENANT_KEYS: dict = _load_tenant_keys()
 
 
 def _refuse_if_plain_http(request: Request) -> None:
@@ -249,6 +281,24 @@ def _check_tron_auth_header(request: Request, token: str) -> None:
     supplied = request.headers.get("X-TRON-AUTH")
     if not supplied or not hmac.compare_digest(supplied, token):
         raise HTTPException(status_code=401, detail="missing or invalid X-TRON-AUTH token")
+
+
+ADMIN_TOKEN = os.environ.get("TRON_ADMIN_TOKEN") or None
+
+
+def _require_admin_auth(request: Request) -> None:
+    """Guards POST/GET /admin/tenants. Deliberately fail-CLOSED even when
+    unset — every other auth gate in this file degrades to "no isolation
+    enforced, single shared tenant" when its token is unset, a safe
+    default for local dev. An unconfigured admin endpoint would instead
+    degrade to "anyone who finds this URL can mint a new tenant and its
+    API key" — a materially worse default, not a convenience — so this
+    one refuses outright until TRON_ADMIN_TOKEN is actually set, rather
+    than silently matching the open-by-default pattern used everywhere
+    else here."""
+    if not ADMIN_TOKEN:
+        raise HTTPException(status_code=503, detail="TRON_ADMIN_TOKEN is not configured on this server")
+    _check_tron_auth_header(request, ADMIN_TOKEN)
 
 
 def _require_training_auth(request: Request) -> None:
@@ -391,6 +441,46 @@ def create_session():
 @app.get("/session/{session_id}")
 def get_session(session_id: str):
     return sessions.get(session_id) or {"status": "not_found"}
+
+# =========================
+# ADMIN: tenant provisioning
+# =========================
+# Turns "hand-edit TRON_TENANTS and redeploy" into one authenticated
+# POST — the gap between this server supporting real multi-tenant
+# isolation (see TENANT_KEYS above) and actually onboarding a new
+# tenant being a few clicks instead of an operator action. Guarded by
+# TRON_ADMIN_TOKEN, not TRON_TENANTS/TRON_API_AUTH_TOKEN — provisioning
+# a new tenant is a materially higher-privilege action than being one,
+# so it gets its own, separately-configured credential (see
+# _require_admin_auth for why it fails closed when unset, unlike every
+# other gate in this file).
+
+@app.post("/admin/tenants", dependencies=[Depends(_require_admin_auth)])
+def create_tenant(payload: dict, request: Request):
+    tenant_id = (payload or {}).get("tenant_id")
+    if not tenant_id or not isinstance(tenant_id, str):
+        raise HTTPException(status_code=400, detail="tenant_id (string) is required")
+    with lock:
+        if tenant_id in TENANT_KEYS.values():
+            raise HTTPException(status_code=409, detail=f"tenant_id {tenant_id!r} already exists")
+        api_key = secrets.token_urlsafe(24)
+        TENANT_KEYS[api_key] = tenant_id
+        _persist_tenant_keys()
+    base_url = str(request.base_url).rstrip("/")
+    return {
+        "tenant_id": tenant_id,
+        "api_key": api_key,
+        "grid_url": f"{base_url}/grid/?token={api_key}",
+    }
+
+
+@app.get("/admin/tenants", dependencies=[Depends(_require_admin_auth)])
+def list_tenants():
+    """Tenant ids only — never the keys again after creation. A key
+    that can be re-read through this endpoint would make the endpoint
+    itself the weak point the whole point of per-tenant credentials
+    exists to avoid."""
+    return {"tenants": sorted(set(TENANT_KEYS.values()))}
 
 # =========================
 # WORKERS

@@ -34,4 +34,15 @@ services:
                      # Takes over from TRON_API_AUTH_TOKEN for /submit and
                      # /register_worker when set (the two are mutually
                      # exclusive — see queue_server.py's TENANT_KEYS comment);
-                     # unset = single shared tenant (dev default)
+                     # unset = single shared tenant (dev default). A tenant
+                     # provisioned later via POST /admin/tenants is merged
+                     # in automatically — this only needs to seed whatever
+                     # tenants should exist before the admin endpoint is
+                     # ever called.
+      - key: TRON_ADMIN_TOKEN
+        sync: false  # set in the Render dashboard, not committed — required
+                     # for POST/GET /admin/tenants to do anything at all.
+                     # Unlike every other token above, unset here means
+                     # the endpoint refuses outright (503), not "open" —
+                     # an unconfigured provisioning endpoint would let
+                     # anyone mint a new tenant and its API key.

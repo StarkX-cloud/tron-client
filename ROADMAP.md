@@ -1460,3 +1460,40 @@ technical design behind each phase.
   **Still not done:** training-session spine events (named above) and
   `/metrics` (aggregate counts only, not touched — lower sensitivity,
   explicitly deprioritized rather than forgotten) remain process-wide.
+- [x] **(2026-12-04) Tenant provisioning: `POST /admin/tenants`.** Until
+  this, onboarding a new tenant meant hand-editing `TRON_TENANTS` and
+  redeploying — real isolation existed, but "give a pilot customer
+  their own key" was an operator action, not a few clicks. Now a
+  single authenticated `POST /admin/tenants` (`{"tenant_id": "acme"}`)
+  generates a real random API key (`secrets.token_urlsafe(24)`),
+  registers it in `TENANT_KEYS` immediately (no restart — every
+  auth/lookup function in this file reads that dict live), persists it
+  to `tenants.json` next to the spine so it survives a real restart,
+  and returns the key plus a ready `/grid/?token=...` link for that
+  tenant. `GET /admin/tenants` lists tenant ids only, never keys again
+  after creation — a provisioning endpoint that can re-read a key would
+  itself be the weak point the whole point of per-tenant credentials
+  exists to avoid. Guarded by a new `TRON_ADMIN_TOKEN`, deliberately
+  **not** following this file's usual "unset = open, dev default"
+  pattern: every other gate degrades to "no isolation enforced" when
+  unconfigured, a safe default for local dev; an unconfigured
+  provisioning endpoint would instead degrade to "anyone who finds this
+  URL can mint a tenant and its API key" — worse, not a convenience —
+  so `_require_admin_auth` refuses outright (503) until the token is
+  actually set. Tests: `tests/test_tenant_provisioning.py` (7 cases —
+  fails closed when unconfigured, wrong token is 401, a created key
+  works end-to-end immediately, duplicate tenant_id is 409, missing
+  tenant_id is 400, the tenant list never includes keys, and a
+  provisioned tenant survives a simulated restart). Full suite: 421
+  passing (was 414).
+  **What this doesn't change:** `TRON_TENANTS` itself is still a valid
+  way to seed tenants for a fixed deployment that doesn't need the
+  admin endpoint at all — the two are merged, not a replacement for
+  each other. **Honest framing on "seamless onboarding":** this closes
+  the provisioning step specifically — one API call instead of an
+  env-var edit and a redeploy. It does not create a signup page, a
+  billing integration, or self-serve anything; a human (us) still
+  decides when to call this endpoint for a given pilot, and still
+  walks that pilot through `pip install`/`@tron.remote` by hand. See
+  `writeup/strategic-recommendation-compute-intelligence-layer.md` for
+  the fuller honest take on pilot-readiness.
