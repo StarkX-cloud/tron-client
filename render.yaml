@@ -23,3 +23,8 @@ services:
                      # import Fernet; print(Fernet.generate_key().decode())")
                      # encrypting every artifact at rest; unset = plaintext
                      # on disk (dev default)
+      - key: TRON_API_AUTH_TOKEN
+        sync: false  # set in the Render dashboard, not committed — required
+                     # to lock down /submit and /register_worker (anyone
+                     # with this URL could otherwise submit code or join as
+                     # a worker); unset = open (dev default)
