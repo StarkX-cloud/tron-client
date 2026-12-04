@@ -5,6 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>TRON Playground</title>
 <meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Drop your own machines on a world map and watch TRON run AI jobs across them, survive a machine dying, and never send a job where it can't fit.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="TRON Playground: your machines, run as one">
+<meta property="og:description" content="Drop your own machines on a world map and watch TRON run AI jobs across them, survive a machine dying, and never send a job where it can't fit.">
+<meta property="og:url" content="https://starkx-cloud.github.io/tron-client/">
+<meta property="og:image" content="https://starkx-cloud.github.io/tron-client/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="627">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -788,7 +797,7 @@ var last=now();
 function frame(){
   // Real elapsed time drives the story, so it keeps pace on slow or throttled
   // screens; the simulation catches up in small fixed substeps.
-  var T=now(), dt=Math.min(0.25, T-last); last=T;
+  var T=now(), dt=Math.min(1, T-last); last=T;
   if(S.mode==='story' && st.playing){
     st.t += dt;
     var sc=STORY[st.i];

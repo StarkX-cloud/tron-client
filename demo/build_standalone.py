@@ -1,6 +1,6 @@
 """Wrap the artifact-shaped playground page (no <html>/<head>/<body>, as the
 artifact publisher expects) into a standalone HTML file that opens directly
-in any browser or can be attached and sent.
+in any browser, and the same page as docs/index.html for GitHub Pages.
 
     python demo/build_standalone.py <artifact-source.html>
 """
@@ -14,6 +14,8 @@ out = (
     '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
     + head + '</head>\n<body>\n<div class="wrap">' + body + '\n</body>\n</html>\n'
 )
-dest = Path(__file__).with_name("tron-playground.html")
-dest.write_text(out, encoding="utf-8")
-print(f"wrote {dest} ({len(out)} bytes)")
+repo = Path(__file__).resolve().parent.parent
+for dest in (repo / "demo" / "tron-playground.html", repo / "docs" / "index.html"):
+    dest.parent.mkdir(exist_ok=True)
+    dest.write_text(out, encoding="utf-8")
+    print(f"wrote {dest} ({len(out)} bytes)")
