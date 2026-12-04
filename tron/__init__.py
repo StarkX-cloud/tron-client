@@ -20,6 +20,7 @@ Integrated Layers:
 from .remote import remote
 from .config import (
     set_config_url,
+    set_auth_token,
     get_config,
     add_server,
     get_server,
@@ -64,6 +65,8 @@ __all__ = [
     
     # Configuration
     "config",
+    "set_config_url",
+    "set_auth_token",
     "add_server",
     "get_server",
     "list_servers",

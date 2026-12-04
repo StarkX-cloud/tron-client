@@ -356,6 +356,15 @@ def set_config_url(url: str) -> None:
     _config.set_url(url)
 
 
+def set_auth_token(token: str) -> None:
+    """Set the X-TRON-AUTH key (a tenant key from /admin/tenants, or the
+    single shared TRON_API_AUTH_TOKEN) for this process. Stored in the
+    same TRON_API_AUTH_TOKEN env var that tron.remote's submit/status
+    calls and worker.py's registration already read, so it reaches every
+    one of them without a second config path."""
+    os.environ["TRON_API_AUTH_TOKEN"] = token
+
+
 def add_server(name: str, url: str) -> None:
     """Register a named TRON server."""
     _config.add_server(name, url)

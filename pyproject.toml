@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tron-client"
+version = "0.1.0"
+description = "Run Python functions across your own machines with TRON."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.28",
+    "cloudpickle>=3.0",
+]
+
+[project.optional-dependencies]
+worker = ["psutil>=5.9"]
+
+[project.scripts]
+tron-worker = "worker:main"
+
+[tool.setuptools]
+# tron/sdk.py imports the legacy top-level tron_sdk (which imports job),
+# and the worker entrypoint lives in the top-level worker.py.
+py-modules = ["worker", "tron_sdk", "job"]
+
+[tool.setuptools.packages.find]
+include = ["tron", "tron.*", "tron_efficiency", "tron_efficiency.*"]

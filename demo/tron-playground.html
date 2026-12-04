@@ -1,0 +1,819 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TRON Playground</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Layout: one cinematic stage (a dot-matrix world map on canvas) that plays an
+   8-scene story, then becomes a sandbox; controls and live counters under it,
+   the real "plug it in" code last. Deliberately single dark theme: night-ops. */
+:root{
+  --ink:#090d1a; --panel:#0f1629; --panel-2:#151d36; --line:#24304f;
+  --text:#e9edf8; --dim:#8a95b6; --tron:#7c9dff; --good:#3fe0a0; --bad:#ff5b6e; --warn:#ffb54a;
+  --f-display:'Sora','Inter',system-ui,sans-serif;
+  --f-body:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --f-mono:'JetBrains Mono',ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{background:var(--ink);color:var(--text)}
+body{margin:0;font-family:var(--f-body);
+  padding-left:max(16px, env(safe-area-inset-left,0px));
+  padding-right:max(16px, env(safe-area-inset-right,0px))}
+.wrap{max-width:1080px;margin:0 auto;padding-block:20px 48px;display:flex;flex-direction:column;gap:14px}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--tron);outline-offset:2px}
+
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{font-family:var(--f-display);font-weight:700;font-size:1.25rem;letter-spacing:.14em}
+.brand i{font-style:normal;color:var(--tron)}
+.modes{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:3px}
+.modes button{background:none;border:0;padding:7px 16px;border-radius:999px;font-weight:500;font-size:.9rem;color:var(--dim)}
+.modes button.on{background:var(--tron);color:#0a0f22}
+
+.stage{position:relative;border-radius:18px;border:1px solid var(--line);overflow:hidden;
+  background:radial-gradient(120% 90% at 30% 20%, #111a35 0%, var(--ink) 70%)}
+#cv{display:block;width:100%;touch-action:manipulation}
+.chip{position:absolute;top:12px;left:12px;font-family:var(--f-mono);font-size:.68rem;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--dim);border:1px solid var(--line);background:rgba(9,13,26,.7);
+  padding:4px 9px;border-radius:999px;pointer-events:none}
+.chip.real{color:var(--good);border-color:var(--good)}
+.bench{position:absolute;top:44px;left:12px;font-size:.74rem;color:var(--dim);background:rgba(9,13,26,.75);
+  border:1px solid var(--line);border-radius:10px;padding:6px 10px;max-width:280px;pointer-events:none}
+.bench b{color:var(--bad);font-weight:600}.bench em{font-style:normal;color:var(--good);font-weight:600}
+.caption{position:absolute;left:0;right:0;bottom:0;padding:44px 20px 18px;pointer-events:none;
+  background:linear-gradient(to top, rgba(9,13,26,.92), rgba(9,13,26,0));
+  font-family:var(--f-display);font-weight:600;font-size:clamp(1.05rem,2.6vw,1.7rem);line-height:1.2;text-wrap:balance;
+  transition:opacity .35s ease}
+.caption.hide{opacity:0}
+.ov{position:absolute;background:rgba(12,18,36,.9);border:1px solid var(--line);border-radius:14px;
+  padding:14px 16px;pointer-events:none;transition:opacity .4s ease, transform .4s ease}
+.ov.hide{opacity:0;transform:translateY(8px)}
+.code-ov{top:14px;right:14px;max-width:min(440px,70%)}
+.code-ov pre{margin:0;font-family:var(--f-mono);font-size:clamp(.66rem,1.6vw,.86rem);line-height:1.6;color:#c9d3f2;white-space:pre-wrap;min-height:6.5em}
+.code-ov .dec{color:var(--tron);font-weight:500}
+.code-ov .caret{display:inline-block;width:.55em;background:var(--tron);animation:blink 1s step-end infinite}
+@keyframes blink{50%{opacity:0}}
+.size-ov{right:14px;top:14px;width:min(340px,70%);display:flex;flex-direction:column;gap:10px}
+.sz-row{display:grid;grid-template-columns:84px 1fr auto;gap:10px;align-items:center;font-size:.8rem}
+.sz-k{color:var(--dim)}.sz-v{font-family:var(--f-mono);font-size:.78rem}
+.sz-bar{height:12px;background:var(--panel-2);border-radius:6px;overflow:hidden}
+.sz-bar i{display:block;height:100%;width:0;border-radius:6px;transition:width 1.6s cubic-bezier(.2,.8,.2,1)}
+#szFull{background:var(--bad)}#szDelta{background:var(--good);min-width:0}
+.sz-note{font-family:var(--f-mono);font-size:.72rem;color:var(--good)}
+.real-ov{right:14px;top:14px;text-align:right}
+.real-acc{font-family:var(--f-display);font-weight:700;font-size:clamp(2rem,6vw,3.4rem);line-height:1;font-variant-numeric:tabular-nums;color:var(--good)}
+.real-acc small{display:block;font-family:var(--f-body);font-size:.75rem;font-weight:500;color:var(--dim);margin-top:4px}
+.real-line{margin-top:10px;font-size:.78rem;color:var(--warn);max-width:260px;margin-left:auto}
+.cta{position:absolute;right:18px;bottom:18px;background:var(--tron);color:#0a0f22;border:0;border-radius:12px;
+  padding:12px 20px;font-family:var(--f-display);font-weight:600;font-size:1rem;box-shadow:0 8px 30px rgba(124,157,255,.35)}
+
+.storybar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.iconbtn{width:38px;height:38px;border-radius:50%;border:1px solid var(--line);background:var(--panel);display:grid;place-items:center}
+.dots{display:flex;gap:6px;flex:1;min-width:170px}
+.dots button{flex:1;height:4px;border:0;border-radius:3px;background:var(--line);padding:0;position:relative;overflow:hidden;min-width:14px}
+.dots button i{position:absolute;inset:0;width:0;background:var(--tron)}
+.dots button.done i{width:100%}
+.ghost{background:none;border:1px solid var(--line);border-radius:999px;padding:8px 14px;color:var(--dim);font-size:.85rem}
+
+.controls{display:flex;flex-direction:column;gap:10px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.lbl{font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin-right:2px}
+.pal button{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px 11px;font-size:.84rem}
+.pal button.on{border-color:var(--tron);background:var(--panel-2)}
+.pal .sq{background:var(--panel-2);border:1.5px solid var(--dim);border-radius:3px}
+.pal button.on .sq{border-color:var(--tron)}
+.pal small{color:var(--dim);font-family:var(--f-mono);font-size:.72rem}
+.seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:3px}
+.seg button{background:none;border:0;border-radius:7px;padding:6px 12px;font-size:.84rem;color:var(--dim)}
+.seg button.on{background:var(--panel-2);color:var(--text)}
+.seg.sched button.on[data-s="tron"]{color:var(--tron)}
+.seg.sched button.on[data-s="basic"]{color:var(--bad)}
+.range{display:flex;align-items:center;gap:8px;font-size:.84rem;color:var(--dim)}
+input[type=range]{accent-color:var(--tron);width:120px}
+.hint{font-size:.8rem;color:var(--dim)}
+
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-width:0}
+.stat .v{font-family:var(--f-display);font-weight:700;font-size:1.55rem;font-variant-numeric:tabular-nums}
+.stat .k{font-size:.74rem;color:var(--dim);margin-top:2px}
+.v.good{color:var(--good)}.v.bad{color:var(--bad)}.v.warn{color:var(--warn)}.v.tron{color:var(--tron)}
+
+.plug{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px}
+@media (max-width:760px){.plug{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0;display:flex;flex-direction:column;gap:10px}
+.card h2{font-family:var(--f-display);font-size:1.05rem;margin:0}
+.card pre{margin:0;background:#0a1022;border:1px solid var(--line);border-radius:10px;padding:12px;
+  font-family:var(--f-mono);font-size:.78rem;line-height:1.6;color:#c9d3f2;overflow-x:auto;white-space:pre}
+.card .dec{color:var(--tron)}.card .cm{color:#5f6b8f}
+.copy{align-self:flex-start;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;font-size:.8rem}
+footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-top:1px solid var(--line);padding-top:14px}
+[hidden]{display:none!important}
+@media (max-width:560px){
+  .chip{top:8px;left:8px}.bench{display:none}
+  .ov{padding:10px 12px}.code-ov{left:10px;right:10px;max-width:none;top:auto;bottom:70px}
+  .size-ov,.real-ov{right:10px;top:10px}
+  .caption{padding:34px 14px 12px}
+  .cta{right:12px;bottom:12px;padding:10px 16px;font-size:.9rem}
+}
+</style>
+
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">TRON<i>.</i></div>
+    <nav class="modes" aria-label="Mode">
+      <button id="tabStory" class="on" type="button">Story</button>
+      <button id="tabPlay" type="button">Playground</button>
+    </nav>
+  </header>
+
+  <div class="stage" id="stage">
+    <canvas id="cv" aria-label="World map of machines running jobs coordinated by TRON"></canvas>
+    <div class="chip" id="chip">Simulation</div>
+    <div class="bench" id="bench" hidden>Our scheduling benchmark: memory-blind placement put <b>29–86%</b> of jobs on machines that couldn't hold them. TRON: <em>0</em>.</div>
+    <div class="ov code-ov hide" id="codeOv"><pre id="codeTyped"></pre></div>
+    <div class="ov size-ov hide" id="sizeOv">
+      <div class="sz-row"><span class="sz-k">Full model</span><div class="sz-bar"><i id="szFull"></i></div><span class="sz-v">282 MB</span></div>
+      <div class="sz-row"><span class="sz-k">TRON update</span><div class="sz-bar"><i id="szDelta"></i></div><span class="sz-v">384 KB</span></div>
+      <div class="sz-note">717× less sent per sync · measured</div>
+    </div>
+    <div class="ov real-ov hide" id="realOv">
+      <div class="real-acc"><span id="realAcc">28.8%</span><small>model accuracy, trained across 3 continents</small></div>
+      <div class="real-line" id="realLine" hidden>Fremont killed by hand · detected in 41.9 s · finished on Newark</div>
+    </div>
+    <div class="caption" id="caption"></div>
+    <button class="cta" id="cta" type="button" hidden>Build yours →</button>
+  </div>
+
+  <div class="storybar" id="storybar">
+    <button class="iconbtn" id="spPlay" type="button" aria-label="Pause"></button>
+    <div class="dots" id="dots"></div>
+    <button class="ghost" id="spSkip" type="button">Skip to playground</button>
+  </div>
+
+  <div class="controls" id="controls" hidden>
+    <div class="row pal" id="pal"><span class="lbl">Add</span></div>
+    <div class="row">
+      <div class="seg" id="segWork">
+        <button type="button" data-w="infer" class="on">Inference</button>
+        <button type="button" data-w="tune">Fine-tune</button>
+        <button type="button" data-w="big">Big training</button>
+      </div>
+      <div class="seg sched" id="segSched">
+        <button type="button" data-s="basic">Basic scheduler</button>
+        <button type="button" data-s="tron" class="on">TRON</button>
+      </div>
+      <label class="range">Load <input type="range" id="load" min="0.3" max="3" step="0.1" value="1"></label>
+      <button class="iconbtn" id="runBtn" type="button" aria-label="Pause"></button>
+      <button class="ghost" id="resetBtn" type="button">Reset counters</button>
+      <button class="ghost" id="clearBtn" type="button">Clear map</button>
+    </div>
+    <div class="row">
+      <span class="lbl">Presets</span>
+      <button class="ghost" type="button" data-p="global">Global mix</button>
+      <button class="ghost" type="button" data-p="startup">3-GPU startup</button>
+      <button class="ghost" type="button" data-p="spare">Spare laptops + 1 GPU</button>
+    </div>
+    <div class="hint">Pick a machine, tap the map to place it. Tap any machine to kill it, tap again to bring it back.</div>
+  </div>
+
+  <div class="stats" id="stats">
+    <div class="stat"><div class="v good" id="stDone">0</div><div class="k">Jobs finished</div></div>
+    <div class="stat"><div class="v tron" id="stUtil">0%</div><div class="k">Machines busy</div></div>
+    <div class="stat"><div class="v bad" id="stCrash">0</div><div class="k">Jobs sent to a machine too small</div></div>
+    <div class="stat"><div class="v warn" id="stRec">0</div><div class="k">Recovered after a machine died</div></div>
+    <div class="stat"><div class="v bad" id="stLost">0</div><div class="k">Lost forever</div></div>
+    <div class="stat" id="stRawBox" hidden><div class="v good">0 B</div><div class="k">Raw training data moved</div></div>
+  </div>
+
+  <section class="plug" aria-label="Plug in your own machines">
+    <div class="card">
+      <h2>1 · In your code</h2>
+<pre id="codeA"><span class="cm"># install</span>
+pip install git+https://github.com/StarkX-cloud/tron-client
+
+import tron
+tron.set_config_url("https://your-tron-server")
+tron.set_auth_token("YOUR_TENANT_KEY")
+
+<span class="dec">@tron.remote</span>
+def fine_tune(batch):
+    ...
+
+fine_tune(batch).get()   <span class="cm"># runs on your pool</span></pre>
+      <button class="copy" type="button" data-copy="codeA">Copy</button>
+    </div>
+    <div class="card">
+      <h2>2 · On each machine you want in the pool</h2>
+<pre id="codeB">pip install "tron-client[worker] @ git+https://github.com/StarkX-cloud/tron-client"
+
+TRON_MASTER_URL=https://your-tron-server \
+TRON_API_AUTH_TOKEN=YOUR_TENANT_KEY \
+tron-worker</pre>
+      <button class="copy" type="button" data-copy="codeB">Copy</button>
+    </div>
+  </section>
+
+  <footer>
+    The playground is a simulation that follows TRON's real scheduling rules: a job only goes to a machine with enough memory, placement favours nearby machines, and a worker that misses heartbeats for 20 seconds is marked dead and its job is requeued. The "ran for real" scene replays a run captured on Dec 3, 2026: a model trained across Newark, Singapore and Fremont went from 28.8% to 85.3% accuracy, and a worker killed by hand was detected after 41.9 seconds while its job finished on Newark. The 282 MB vs 384 KB figure is measured on Pythia-70M with LoRA.
+  </footer>
+</div>
+
+<script>
+(function(){
+'use strict';
+var RM = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+var cv = document.getElementById('cv');
+var ctx = cv.getContext('2d');
+var W = 0, H = 0, DPR = 1;
+var LAT_TOP = 80, LAT_BOT = -58;
+var SIM = 4, DETECT = 20;
+// The live master runs in Oregon; drawn a few degrees up the coast so it
+// doesn't sit on top of Fremont, the real worker ~900 km south of it.
+var HUB = {lon:-124.5, lat:49.5};
+var C = {tron:'#7c9dff', good:'#3fe0a0', bad:'#ff5b6e', warn:'#ffb54a', dim:'#8a95b6', line:'#24304f', panel:'#151d36', text:'#e9edf8', dot:'#25304f'};
+
+var POLYS = [
+  [-168,65,-160,71,-140,70,-125,70,-95,72,-80,73,-65,62,-60,55,-55,50,-65,45,-70,42,-76,35,-81,30,-80,25,-82,29,-90,30,-97,26,-97,20,-90,18,-87,21,-83,15,-80,9,-78,8,-83,8,-87,13,-92,15,-105,20,-110,24,-112,30,-117,32,-122,37,-124,42,-124,48,-130,54,-140,60,-150,60,-158,57,-165,60],
+  [-73,78,-60,82,-30,83,-20,75,-22,70,-40,65,-50,62,-55,70],
+  [-80,9,-75,11,-62,11,-52,5,-35,-6,-38,-13,-40,-22,-48,-28,-53,-34,-58,-38,-65,-41,-68,-50,-72,-54,-75,-50,-74,-40,-72,-30,-70,-18,-76,-14,-81,-5,-80,0,-77,4],
+  [-10,36,-9,44,-2,47,-5,48,3,51,8,54,8,57,5,61,12,66,20,70,30,71,42,68,60,70,70,73,80,74,100,78,110,74,130,72,140,72,160,70,175,68,180,66,178,63,165,60,160,54,156,51,150,58,140,54,140,48,132,43,128,38,126,35,122,40,120,37,122,32,120,25,112,22,108,21,106,18,109,12,105,9,103,10,100,13,99,9,103,2,101,3,98,8,98,16,94,17,92,22,88,22,80,15,78,8,76,10,73,18,70,22,66,25,57,25,56,27,52,27,48,30,50,26,56,24,59,22,55,17,52,16,45,13,43,15,40,20,35,28,34,31,36,36,30,36,27,37,26,40,29,41,23,40,22,37,20,40,19,42,13,45,12,44,16,41,18,40,15,38,11,42,8,44,4,43,0,40,-2,37,-6,36],
+  [-17,21,-17,14,-12,7,-8,4,0,5,8,4,9,2,9,-1,12,-5,13,-12,12,-18,15,-27,18,-34,25,-34,32,-29,35,-24,40,-15,40,-10,39,-5,42,0,48,5,51,11,44,11,43,13,38,18,33,28,32,31,25,32,20,31,10,34,10,37,0,36,-6,35,-10,30,-16,25],
+  [44,-25,47,-25,50,-15,49,-12,44,-17],
+  [114,-22,114,-34,118,-35,124,-33,132,-32,138,-35,141,-38,147,-38,150,-37,153,-30,153,-25,146,-19,142,-11,141,-15,136,-12,130,-12,126,-14,122,-18],
+  [-6,50,-3,51,1,52,-1,55,-3,58,-6,58,-5,54],
+  [-10,52,-6,52,-6,55,-8,55,-10,54],
+  [130,31,135,34,140,36,142,40,141,45,139,40,135,35,130,33],
+  [95,5,98,4,104,-2,106,-6,101,-3,96,3],
+  [105,-6,114,-7,114,-8,106,-7],
+  [109,1,117,7,119,1,116,-4,110,-3],
+  [131,-1,141,-3,150,-10,141,-9],
+  [167,-46,174,-41,178,-38,173,-35,172,-41],
+  [-24,65,-14,66,-14,64,-22,63],
+  [80,10,82,7,81,6,80,7],
+  [120,18,122,18,124,12,126,8,122,7,120,14],
+  [-85,22,-80,23,-74,20,-78,20]
+];
+
+var TYPES = {
+  h100:{label:'H100', mem:80, speed:3.0, tier:4},
+  a100:{label:'A100', mem:40, speed:2.2, tier:3},
+  r4090:{label:'RTX 4090', mem:24, speed:1.6, tier:2},
+  t4:{label:'T4', mem:16, speed:0.8, tier:1},
+  cpu:{label:'CPU server', mem:64, speed:0.4, tier:2},
+  laptop:{label:'Laptop', mem:8, speed:0.3, tier:0}
+};
+var WORK = {
+  infer:{mems:[2,4,8,12,16], work:[8,14], rate:24},
+  tune:{mems:[6,10,14,20,30], work:[18,30], rate:12},
+  big:{mems:[24,40,70], work:[36,56], rate:6}
+};
+
+var S = {machines:[], jobs:[], fx:[], t:0, running:true, scheduler:'tron', workload:'infer', loadMul:1,
+  hubLit:true, links:1, spawnAcc:0, rr:0, util:0, spawnOn:true, mode:'story', nextId:1,
+  stats:{done:0, crash:0, rec:0, lost:0, syncs:0}};
+
+function now(){ return performance.now()/1000; }
+function clamp(v,a,b){ return v<a?a:v>b?b:v; }
+function rand(a,b){ return a + Math.random()*(b-a); }
+function pick(a){ return a[Math.floor(Math.random()*a.length)]; }
+function easeOutBack(t){ var c=1.70158; return 1 + (c+1)*Math.pow(t-1,3) + c*Math.pow(t-1,2); }
+function easeInOut(t){ return t<.5 ? 2*t*t : 1-Math.pow(-2*t+2,2)/2; }
+
+function proj(lon,lat){ return [(lon+180)/360*W, (LAT_TOP-lat)/(LAT_TOP-LAT_BOT)*H]; }
+function unproj(x,y){ return [x/W*360-180, LAT_TOP - y/H*(LAT_TOP-LAT_BOT)]; }
+function inPoly(lon,lat,p){
+  var c=false;
+  for(var i=0,j=p.length-2;i<p.length;j=i,i+=2){
+    var xi=p[i], yi=p[i+1], xj=p[j], yj=p[j+1];
+    if(((yi>lat)!==(yj>lat)) && (lon < (xj-xi)*(lat-yi)/(yj-yi)+xi)) c=!c;
+  }
+  return c;
+}
+function gcKm(a,b){
+  var R=6371, k=Math.PI/180, dLat=(b.lat-a.lat)*k, dLon=(b.lon-a.lon)*k;
+  var h=Math.pow(Math.sin(dLat/2),2)+Math.cos(a.lat*k)*Math.cos(b.lat*k)*Math.pow(Math.sin(dLon/2),2);
+  return 2*R*Math.asin(Math.sqrt(h));
+}
+
+var mapCanvas = document.createElement('canvas');
+function buildMap(){
+  mapCanvas.width = Math.round(W*DPR); mapCanvas.height = Math.round(H*DPR);
+  var m = mapCanvas.getContext('2d');
+  m.setTransform(DPR,0,0,DPR,0,0);
+  m.clearRect(0,0,W,H);
+  var step = Math.max(6, Math.round(W/120));
+  m.fillStyle = C.dot;
+  for(var y=step/2; y<H; y+=step){
+    for(var x=step/2; x<W; x+=step){
+      var ll = unproj(x,y);
+      for(var p=0;p<POLYS.length;p++){
+        if(inPoly(ll[0],ll[1],POLYS[p])){ m.beginPath(); m.arc(x,y,Math.max(1.1,step*0.17),0,Math.PI*2); m.fill(); break; }
+      }
+    }
+  }
+}
+function resize(){
+  var w = cv.parentElement.clientWidth;
+  if(!w) return;
+  W = w; H = Math.round(Math.max(W/2.15, 300));
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = Math.round(W*DPR); cv.height = Math.round(H*DPR);
+  cv.style.height = H + 'px';
+  buildMap();
+}
+
+// ---------- world ----------
+function addMachine(type, lon, lat, name, opts){
+  var T = TYPES[type];
+  var cloud = [];
+  for(var i=0;i<7;i++){ var a=Math.random()*Math.PI*2, d=rand(15,24); cloud.push([Math.cos(a)*d, Math.sin(a)*d]); }
+  var m = {id:S.nextId++, type:type, lon:lon, lat:lat, name:name||T.label, mem:T.mem, speed:T.speed, tier:T.tier,
+    alive:true, offline:false, job:null, born:now(), latMs:Math.round(4 + gcKm({lon:lon,lat:lat},HUB)/100), cloud:cloud,
+    hideMem:!!(opts && opts.hideMem)};
+  S.machines.push(m);
+  return m;
+}
+function clearWorld(){
+  S.machines=[]; S.jobs=[]; S.fx=[]; S.util=0; S.spawnAcc=0; S.rr=0;
+  S.stats={done:0, crash:0, rec:0, lost:0, syncs:0};
+}
+var PRESETS = {
+  global:[['h100',-77.5,39,'Virginia'],['a100',8.7,50.1,'Frankfurt'],['r4090',3.4,6.5,'Lagos'],['t4',72.9,19.1,'Mumbai'],['cpu',-46.6,-23.5,'São Paulo'],['laptop',139.7,35.7,'Tokyo'],['a100',151.2,-33.9,'Sydney']],
+  startup:[['a100',-122.4,37.8,'San Francisco'],['r4090',-118.2,34.1,'Los Angeles'],['r4090',-97.7,30.3,'Austin']],
+  spare:[['a100',-74,40.7,'New York'],['laptop',-0.1,51.5,'London'],['laptop',3.4,6.5,'Lagos'],['laptop',36.8,-1.3,'Nairobi'],['laptop',77.6,12.97,'Bengaluru'],['laptop',-46.6,-23.5,'São Paulo']]
+};
+function loadPreset(name){
+  clearWorld();
+  S.world = name;
+  PRESETS[name].forEach(function(d,k){ var m=addMachine(d[0],d[1],d[2],d[3]); m.born = now() + k*0.12; });
+}
+function queued(){ return S.jobs.filter(function(j){ return j.state==='queued'; }).sort(function(a,b){ return a.qAt-b.qAt; }); }
+function spawnJob(){
+  var w = WORK[S.workload];
+  var work = rand(w.work[0], w.work[1]);
+  S.jobs.push({id:S.nextId++, mem:pick(w.mems), work:work, left:work, state:'queued', qAt:S.t, m:null, tt:0, travel:1, stuckAt:0, kind:S.workload});
+}
+// Switching workload or scheduler mid-run takes effect at once: the old
+// backlog is dropped, and jobs still in the air go back to be re-placed
+// by whichever scheduler is now in charge.
+function setWorkload(v){ S.workload=v; S.jobs = S.jobs.filter(function(j){ return j.state!=='queued'; }); }
+function setScheduler(v){
+  S.scheduler=v;
+  S.jobs.forEach(function(j){ if(j.state==='travel'){ j.m.job=null; j.m=null; j.state='queued'; j.qAt=S.t; } });
+}
+function dispatch(j,m){ j.state='travel'; j.m=m; m.job=j; j.tt=0; j.travel = 1.2 + m.latMs/60; }
+function freeMachines(){ return S.machines.filter(function(m){ return m.alive && !m.offline && !m.job; }); }
+function scheduleTron(){
+  var q=queued(); if(!q.length) return;
+  var free=freeMachines();
+  for(var i=0;i<q.length && free.length;i++){
+    var j=q[i], best=null, bs=-1e9;
+    for(var k=0;k<free.length;k++){
+      var m=free[k];
+      if(m.mem < j.mem) continue;            // real rule: memory-fit is a hard filter
+      var s = m.speed - m.latMs/60;           // nearer and faster machines win
+      if(s>bs){ bs=s; best=m; }
+    }
+    if(best){ dispatch(j,best); free.splice(free.indexOf(best),1); }
+  }
+}
+function scheduleBasic(){
+  var q=queued(); if(!q.length) return;
+  var free=freeMachines(); if(!free.length) return;
+  free.sort(function(a,b){ return a.id-b.id; });
+  for(var i=0;i<q.length && free.length;i++){
+    var m = free.splice(S.rr % free.length, 1)[0]; S.rr++;
+    dispatch(q[i], m);
+  }
+}
+function fx(o){ o.start = now(); S.fx.push(o); }
+function arrive(j){
+  var m=j.m;
+  if(!m.alive){ j.state='stuck'; j.stuckAt=S.t; return; }
+  if(j.mem > m.mem){
+    fx({type:'burst', m:m, dur:0.9, color:C.bad});
+    S.stats.crash++;
+    m.job=null; j.m=null; j.state='queued'; j.qAt=-1;
+    return;
+  }
+  j.state='run';
+}
+function complete(j){
+  var m=j.m; m.job=null; j.state='gone'; S.stats.done++;
+  if(j.kind==='tune'){ S.stats.syncs++; fx({type:'spark', m:m, dur:0.8, color:C.good}); }
+  else fx({type:'spark', m:m, dur:0.7, color:'rgba(124,157,255,.55)'});
+}
+function detectDead(j){
+  var m=j.m;
+  if(S.scheduler==='basic'){
+    m.job=null; j.state='gone'; S.stats.lost++;
+    fx({type:'ring', m:m, dur:0.8, color:C.dim});
+  } else {
+    m.offline=true; m.job=null; j.m=null; j.state='queued'; j.qAt=S.t; S.stats.rec++;
+    fx({type:'spark', m:m, dur:0.9, color:C.warn});
+  }
+}
+function toggleMachine(m){
+  if(m.alive){
+    m.alive=false;
+    fx({type:'burst', m:m, dur:0.7, color:C.bad});
+  } else {
+    m.alive=true; m.offline=false;
+    var j=m.job;
+    if(j && j.state==='stuck'){
+      if(S.scheduler==='basic'){ j.state='gone'; S.stats.lost++; }
+      else { j.state='queued'; j.qAt=S.t; j.m=null; S.stats.rec++; }
+      m.job=null;
+    }
+    fx({type:'ring', m:m, dur:0.7, color:C.good});
+  }
+}
+function step(dt){
+  S.t += dt;
+  if(S.spawnOn){
+    var w=WORK[S.workload];
+    S.spawnAcc += dt*(w.rate*S.loadMul)/60;
+    while(S.spawnAcc>=1){ S.spawnAcc-=1; if(queued().length < 36) spawnJob(); }
+  }
+  if(S.scheduler==='tron') scheduleTron(); else if(S.scheduler==='basic') scheduleBasic();
+  for(var i=0;i<S.jobs.length;i++){
+    var j=S.jobs[i];
+    if(j.state==='travel'){ j.tt+=dt; if(j.tt>=j.travel) arrive(j); }
+    else if(j.state==='run'){
+      if(!j.m.alive){ j.state='stuck'; j.stuckAt=S.t; }
+      else { j.left -= dt*j.m.speed; if(j.left<=0) complete(j); }
+    }
+    else if(j.state==='stuck'){ if(S.t - j.stuckAt >= DETECT) detectDead(j); }
+  }
+  S.jobs = S.jobs.filter(function(j){ return j.state!=='gone'; });
+  var alive = S.machines.filter(function(m){ return m.alive && !m.offline; });
+  var busy = alive.filter(function(m){ return m.job && m.job.state==='run'; }).length;
+  var f = alive.length ? busy/alive.length : 0;
+  S.util += (f - S.util) * (1 - Math.exp(-dt/12));
+}
+
+// ---------- drawing ----------
+function mp(m){ return proj(m.lon, m.lat); }
+function ctrl(a,b){ var d=Math.hypot(b[0]-a[0], b[1]-a[1]); return [(a[0]+b[0])/2, (a[1]+b[1])/2 - d*0.22]; }
+function bez(a,c,b,t){ var u=1-t; return [u*u*a[0]+2*u*t*c[0]+t*t*b[0], u*u*a[1]+2*u*t*c[1]+t*t*b[1]]; }
+function mRadius(m){ return 7 + m.tier*2; }
+function roundRect(x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
+
+function drawLink(hp, m){
+  if(S.links<=0) return;
+  var p=mp(m), c=ctrl(hp,p), n=28, upto=Math.round(n*clamp(S.links,0,1));
+  ctx.save();
+  if(!m.alive){ ctx.strokeStyle='rgba(255,91,110,.55)'; ctx.setLineDash([3,5]); }
+  else if(m.offline){ ctx.strokeStyle='rgba(138,149,182,.25)'; ctx.setLineDash([2,6]); }
+  else ctx.strokeStyle = S.hubLit ? 'rgba(124,157,255,.28)' : 'rgba(124,157,255,.08)';
+  ctx.lineWidth=1.2;
+  ctx.beginPath();
+  for(var i=0;i<=upto;i++){ var q=bez(hp,c,p,i/n); if(i===0) ctx.moveTo(q[0],q[1]); else ctx.lineTo(q[0],q[1]); }
+  ctx.stroke();
+  ctx.restore();
+}
+function drawCloud(m){
+  var p=mp(m);
+  ctx.fillStyle='rgba(63,224,160,.5)';
+  for(var i=0;i<m.cloud.length;i++){ ctx.beginPath(); ctx.arc(p[0]+m.cloud[i][0], p[1]+m.cloud[i][1], 1.7, 0, Math.PI*2); ctx.fill(); }
+}
+function drawMachine(m,T){
+  var p=mp(m), grow = RM ? 1 : easeOutBack(clamp((T-m.born)/0.5,0,1));
+  if(grow<=0.01) return;
+  var r=mRadius(m)*grow, busy = m.alive && m.job && m.job.state==='run';
+  ctx.save();
+  if(busy){ ctx.shadowColor=C.tron; ctx.shadowBlur=16; }
+  roundRect(p[0]-r, p[1]-r, 2*r, 2*r, 3);
+  ctx.fillStyle = m.alive ? C.panel : '#2a1220';
+  ctx.fill();
+  ctx.shadowBlur=0;
+  ctx.lineWidth=1.6;
+  if(m.offline) ctx.setLineDash([3,3]);
+  ctx.strokeStyle = !m.alive ? C.bad : m.offline ? C.line : busy ? C.tron : C.dim;
+  ctx.stroke();
+  ctx.setLineDash([]);
+  var cr=r*0.5;
+  ctx.fillStyle = !m.alive ? C.bad : busy ? C.tron : '#3a4770';
+  ctx.fillRect(p[0]-cr/2, p[1]-cr/2, cr, cr);
+  if(busy){
+    var prog = 1 - m.job.left/m.job.work;
+    ctx.strokeStyle=C.tron; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(p[0],p[1],r+5,-Math.PI/2,-Math.PI/2+prog*Math.PI*2); ctx.stroke();
+  }
+  if(!m.alive){
+    ctx.strokeStyle=C.bad; ctx.lineWidth=2.2; ctx.lineCap='round';
+    ctx.beginPath(); ctx.moveTo(p[0]-r-3,p[1]-r-3); ctx.lineTo(p[0]+r+3,p[1]+r+3); ctx.moveTo(p[0]+r+3,p[1]-r-3); ctx.lineTo(p[0]-r-3,p[1]+r+3); ctx.stroke();
+  }
+  ctx.fillStyle = m.alive ? C.dim : C.bad;
+  ctx.font = '500 10px Inter, system-ui, sans-serif';
+  ctx.textAlign='center';
+  var label = m.hideMem ? m.name : (m.name + ' · ' + m.mem + 'G');
+  var half = ctx.measureText(label).width/2 + 4;
+  ctx.fillText(label, clamp(p[0], half, W-half), p[1]+r+14);
+  ctx.restore();
+}
+function drawTravel(j){
+  var hp=proj(HUB.lon,HUB.lat), p=mp(j.m), c=ctrl(hp,p), t=easeInOut(clamp(j.tt/j.travel,0,1));
+  var rad = 2 + j.mem/20;
+  for(var k=3;k>=0;k--){
+    var q=bez(hp,c,p,clamp(t-k*0.035,0,1));
+    ctx.fillStyle = k===0 ? (j.mem>=24 ? '#cfd9ff' : C.tron) : 'rgba(124,157,255,'+(0.18-k*0.04)+')';
+    ctx.beginPath(); ctx.arc(q[0],q[1], k===0?rad:rad*0.8, 0, Math.PI*2); ctx.fill();
+  }
+}
+function drawStuck(j,T){
+  var p=mp(j.m), r=mRadius(j.m);
+  ctx.fillStyle = 'rgba(255,181,74,'+(0.5+0.5*Math.sin(T*8))+')';
+  ctx.beginPath(); ctx.arc(p[0],p[1]-r-8,3,0,Math.PI*2); ctx.fill();
+  if(S.scheduler==='tron'){
+    var prog = clamp((S.t-j.stuckAt)/DETECT,0,1);
+    ctx.strokeStyle=C.warn; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(p[0],p[1],r+10,-Math.PI/2,-Math.PI/2+prog*Math.PI*2); ctx.stroke();
+  }
+}
+function drawHub(T){
+  var hp=proj(HUB.lon,HUB.lat), q=queued();
+  for(var i=0;i<q.length;i++){
+    var ring=Math.floor(i/14), per=14;
+    var ang = (i%per)*(Math.PI*2/per) + T*(0.5 - ring*0.15);
+    var rad = 26 + ring*8;
+    ctx.fillStyle = S.hubLit ? (q[i].mem>=24 ? '#cfd9ff' : C.tron) : C.dim;
+    ctx.globalAlpha = S.hubLit ? 0.9 : 0.6;
+    ctx.beginPath(); ctx.arc(hp[0]+Math.cos(ang)*rad, hp[1]+Math.sin(ang)*rad, 1.8+q[i].mem/26, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha=1;
+  ctx.save();
+  if(S.hubLit){ ctx.shadowColor=C.tron; ctx.shadowBlur = RM ? 14 : 14 + 6*Math.sin(T*2.4); }
+  ctx.beginPath(); ctx.arc(hp[0],hp[1],16,0,Math.PI*2);
+  ctx.fillStyle='#121a33'; ctx.fill();
+  ctx.lineWidth=2; ctx.strokeStyle = S.hubLit ? C.tron : C.line; ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = S.hubLit ? C.text : C.dim;
+  ctx.font='700 8.5px Sora, Inter, sans-serif'; ctx.textAlign='center';
+  ctx.fillText('TRON', hp[0], hp[1]+3);
+}
+function drawFx(T){
+  var hp=proj(HUB.lon,HUB.lat);
+  S.fx = S.fx.filter(function(e){ return T - e.start < e.dur; });
+  for(var i=0;i<S.fx.length;i++){
+    var e=S.fx[i], t=(T-e.start)/e.dur, p=mp(e.m);
+    if(e.type==='burst'){
+      ctx.strokeStyle=e.color; ctx.globalAlpha=1-t; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.arc(p[0],p[1],8+t*26,0,Math.PI*2); ctx.stroke();
+      for(var k=0;k<6;k++){ var a=k*Math.PI/3+0.4, d=10+t*22; ctx.fillStyle=e.color; ctx.fillRect(p[0]+Math.cos(a)*d-1.5, p[1]+Math.sin(a)*d-1.5, 3, 3); }
+      ctx.globalAlpha=1;
+    } else if(e.type==='ring'){
+      ctx.strokeStyle=e.color; ctx.globalAlpha=1-t; ctx.lineWidth=1.5;
+      ctx.beginPath(); ctx.arc(p[0],p[1],10+t*18,0,Math.PI*2); ctx.stroke(); ctx.globalAlpha=1;
+    } else if(e.type==='spark'){
+      var c=ctrl(hp,p), q=bez(hp,c,p,1-easeInOut(t));
+      ctx.fillStyle=e.color; ctx.beginPath(); ctx.arc(q[0],q[1],2.6,0,Math.PI*2); ctx.fill();
+    }
+  }
+}
+var hover=null;
+function render(T){
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.clearRect(0,0,W,H);
+  ctx.drawImage(mapCanvas,0,0,W,H);
+  var hp=proj(HUB.lon,HUB.lat);
+  for(var i=0;i<S.machines.length;i++) drawLink(hp, S.machines[i]);
+  if(S.workload==='tune') S.machines.forEach(drawCloud);
+  for(i=0;i<S.machines.length;i++) drawMachine(S.machines[i],T);
+  for(i=0;i<S.jobs.length;i++){ var j=S.jobs[i]; if(j.state==='travel') drawTravel(j); else if(j.state==='stuck') drawStuck(j,T); }
+  drawHub(T);
+  drawFx(T);
+  if(S.mode==='play' && hover){
+    if(hover.m){
+      var p=mp(hover.m); ctx.strokeStyle = hover.m.alive ? C.bad : C.good; ctx.lineWidth=1.5; ctx.setLineDash([3,3]);
+      ctx.beginPath(); ctx.arc(p[0],p[1],mRadius(hover.m)+12,0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]);
+    } else if(armed){
+      var r=7+TYPES[armed].tier*2; ctx.globalAlpha=.45; ctx.strokeStyle=C.tron; ctx.lineWidth=1.5;
+      roundRect(hover.x-r,hover.y-r,2*r,2*r,3); ctx.stroke(); ctx.globalAlpha=1;
+    }
+  }
+}
+
+// ---------- story ----------
+var $ = function(id){ return document.getElementById(id); };
+var caption=$('caption'), codeOv=$('codeOv'), codeTyped=$('codeTyped'), sizeOv=$('sizeOv'), realOv=$('realOv'),
+    realAcc=$('realAcc'), realLine=$('realLine'), chip=$('chip'), bench=$('bench'), cta=$('cta');
+var CODE = 'import tron\ntron.set_config_url("https://your-tron")\ntron.set_auth_token("YOUR_KEY")\n\n@tron.remote\ndef train(batch): ...';
+function setCaption(txt){
+  caption.classList.add('hide');
+  setTimeout(function(){ caption.textContent = txt; caption.classList.remove('hide'); }, RM ? 0 : 220);
+}
+function show(el,on){ el.classList.toggle('hide', !on); }
+function hideOverlays(){ show(codeOv,false); show(sizeOv,false); show(realOv,false); bench.hidden=true; cta.hidden=true;
+  chip.textContent='Simulation'; chip.classList.remove('real'); $('szFull').style.width='0'; $('szDelta').style.width='0'; realLine.hidden=true; }
+function escapeHtml(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function typeCode(n, done){
+  var html = escapeHtml(CODE.slice(0,n)).replace('@tron.remote','<span class="dec">@tron.remote</span>');
+  codeTyped.innerHTML = html + (done ? '' : '<span class="caret">&nbsp;</span>');
+}
+function pickBusy(){
+  var best=null;
+  S.machines.forEach(function(m){ if(m.alive && m.job && m.job.state==='run' && (!best || m.job.left > best.job.left)) best=m; });
+  return best;
+}
+var real={};
+// Every scene sets up the world it needs, so jumping to any scene via the
+// dots works the same as reaching it in order.
+function base(lit){ if(S.world!=='global') loadPreset('global'); S.hubLit=lit; S.links=lit?1:0; S.spawnOn=true; }
+var STORY = [
+  {cap:'Your machines sit idle while work piles up.', dur:6, enter:function(){
+    loadPreset('global'); S.scheduler='off'; S.hubLit=false; S.links=0; S.workload='infer'; S.loadMul=2.4; S.spawnOn=true;
+  }},
+  {cap:'Add a few lines of Python.', dur:7.5, enter:function(){ base(false); S.scheduler='off'; S.workload='infer'; S.loadMul=2.4; show(codeOv,true); typeCode(0,false); },
+   tick:function(t){
+     var n = Math.floor(clamp((t-0.3)/3.6,0,1)*CODE.length); typeCode(n, n>=CODE.length);
+     if(t>4.6){ S.hubLit=true; S.links = clamp((t-4.6)/1.4,0,1); }
+   }},
+  {cap:'TRON puts every machine to work.', dur:7, enter:function(){ base(true); S.workload='infer'; S.scheduler='tron'; S.loadMul=1.3; }},
+  {cap:'A basic scheduler sends jobs anywhere. Too big? They crash.', dur:9.5, enter:function(){
+     base(true); S.workload='big'; S.loadMul=3.5; S.scheduler='basic'; S.stats.crash=0; bench.hidden=false; real.swap=false;
+     // drop the small-job backlog so big jobs go out first and the crashes are visible
+     S.jobs = S.jobs.filter(function(j){ return j.state!=='queued'; });
+     for(var k=0;k<7;k++) spawnJob();
+   }, tick:function(t){ if(t>4.8 && !real.swap){ real.swap=true; setScheduler('tron'); setCaption('TRON only sends a job where it fits.'); } }},
+  {cap:'Train on data that never leaves its machine.', dur:8, enter:function(){
+     base(true); S.scheduler='tron'; S.workload='tune'; S.loadMul=1.5; show(sizeOv,true);
+     setTimeout(function(){ $('szFull').style.width='100%'; $('szDelta').style.width='0.6%'; }, 60);
+   }},
+  {cap:'A machine dies in the middle of a job.', dur:10, enter:function(){ base(true); S.scheduler='tron'; S.workload='tune'; S.loadMul=1.5; real.killed=null; real.swapped=false; },
+   tick:function(t){
+     if(!real.killed && t>1.2){ var m=pickBusy(); if(m){ toggleMachine(m); real.killed=m; } }
+     if(real.killed && real.killed.offline && !real.swapped){ real.swapped=true; setCaption('TRON notices and moves the work. Nothing is lost.'); }
+   }},
+  {cap:'This ran for real. Three machines, three continents.', dur:13, enter:function(){
+     clearWorld(); S.world='real'; S.scheduler='tron'; S.workload='tune'; S.loadMul=1.6; S.hubLit=true; S.links=1;
+     real.nw=addMachine('a100',-74.2,40.7,'Newark',{hideMem:true});
+     real.sg=addMachine('a100',103.8,1.35,'Singapore',{hideMem:true});
+     real.fr=addMachine('a100',-121.99,37.55,'Fremont',{hideMem:true});
+     real.killedReal=false; show(realOv,true); chip.textContent='Real run · re-enacted'; chip.classList.add('real'); realAcc.textContent='28.8%';
+   }, tick:function(t){
+     var a = 28.8 + (85.3-28.8)*easeInOut(clamp((t-0.6)/6,0,1));
+     realAcc.textContent = a.toFixed(1)+'%';
+     if(t>6.8 && !real.killedReal){
+       real.killedReal=true;
+       if(!real.fr.job){ var j={id:S.nextId++, mem:10, work:24, left:20, state:'run', qAt:S.t, m:real.fr, tt:0, travel:1, stuckAt:0, kind:'tune'}; S.jobs.push(j); real.fr.job=j; }
+       toggleMachine(real.fr); realLine.hidden=false;
+     }
+   }},
+  {cap:'Now build yours.', dur:0, enter:function(){
+     loadPreset('global'); S.scheduler='tron'; S.workload='infer'; S.loadMul=1; S.hubLit=true; S.links=1; cta.hidden=false;
+   }}
+];
+var st={i:0, t:0, playing:!RM};
+var dotsEl=$('dots');
+STORY.forEach(function(_,i){
+  var b=document.createElement('button'); b.type='button'; b.setAttribute('aria-label','Scene '+(i+1)); b.innerHTML='<i></i>';
+  b.addEventListener('click', function(){ storyEnter(i); });
+  dotsEl.appendChild(b);
+});
+function updateDots(){
+  var bs=dotsEl.children;
+  for(var i=0;i<bs.length;i++){ bs[i].classList.toggle('done', i<st.i); bs[i].firstChild.style.width = i<st.i ? '100%' : '0'; }
+}
+function storyEnter(i){
+  st.i=i; st.t=0; hideOverlays(); S.spawnOn=true;
+  STORY[i].enter(); setCaption(STORY[i].cap); updateDots();
+}
+var ICON_PAUSE='<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="1.5" width="3.5" height="11" rx="1" fill="currentColor"/><rect x="8.5" y="1.5" width="3.5" height="11" rx="1" fill="currentColor"/></svg>';
+var ICON_PLAY='<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 1.8 12 7l-8.5 5.2z" fill="currentColor"/></svg>';
+function setPlayIcon(btn,playing){ btn.innerHTML = playing ? ICON_PAUSE : ICON_PLAY; btn.setAttribute('aria-label', playing ? 'Pause' : 'Play'); }
+
+// ---------- modes ----------
+var armed='a100';
+function enterStory(){
+  S.mode='story'; $('tabStory').classList.add('on'); $('tabPlay').classList.remove('on');
+  $('controls').hidden=true; $('storybar').hidden=false; caption.hidden=false;
+  st.playing=!RM; setPlayIcon($('spPlay'), st.playing);
+  storyEnter(0);
+}
+function enterPlay(){
+  var fromStory = S.mode==='story';
+  S.mode='play'; $('tabPlay').classList.add('on'); $('tabStory').classList.remove('on');
+  hideOverlays(); caption.hidden=true; $('storybar').hidden=true; $('controls').hidden=false;
+  if(fromStory || S.machines.length<2) loadPreset('global');
+  S.hubLit=true; S.links=1; S.spawnOn=true; S.running=true;
+  S.scheduler = segVal('segSched','s'); S.workload = segVal('segWork','w'); S.loadMul = parseFloat($('load').value);
+  S.stats={done:0, crash:0, rec:0, lost:0, syncs:0};
+  setPlayIcon($('runBtn'), true);
+}
+function segVal(id,key){ var on=$(id).querySelector('button.on'); return on ? on.dataset[key] : null; }
+function wireSeg(id,key,fn){
+  $(id).addEventListener('click', function(e){
+    var b=e.target.closest('button'); if(!b) return;
+    $(id).querySelectorAll('button').forEach(function(x){ x.classList.toggle('on', x===b); });
+    fn(b.dataset[key]);
+  });
+}
+wireSeg('segWork','w', setWorkload);
+wireSeg('segSched','s', setScheduler);
+$('load').addEventListener('input', function(){ S.loadMul=parseFloat(this.value); });
+$('runBtn').addEventListener('click', function(){ S.running=!S.running; setPlayIcon(this, S.running); });
+$('resetBtn').addEventListener('click', function(){ S.stats={done:0, crash:0, rec:0, lost:0, syncs:0}; S.jobs=S.jobs.filter(function(j){ return j.state!=='queued'; }); });
+$('clearBtn').addEventListener('click', function(){ clearWorld(); });
+document.querySelectorAll('[data-p]').forEach(function(b){ b.addEventListener('click', function(){ loadPreset(b.dataset.p); }); });
+$('tabStory').addEventListener('click', enterStory);
+$('tabPlay').addEventListener('click', enterPlay);
+$('spSkip').addEventListener('click', enterPlay);
+cta.addEventListener('click', enterPlay);
+$('spPlay').addEventListener('click', function(){ st.playing=!st.playing; S.running=st.playing; setPlayIcon(this, st.playing); });
+
+var pal=$('pal');
+Object.keys(TYPES).forEach(function(k){
+  var T=TYPES[k], s=8+T.tier*2.5;
+  var b=document.createElement('button'); b.type='button'; b.dataset.t=k;
+  b.innerHTML='<span class="sq" style="width:'+s+'px;height:'+s+'px"></span>'+T.label+' <small>'+T.mem+'G</small>';
+  if(k===armed) b.classList.add('on');
+  b.addEventListener('click', function(){ armed=k; pal.querySelectorAll('button').forEach(function(x){ x.classList.toggle('on', x===b); }); });
+  pal.appendChild(b);
+});
+
+document.querySelectorAll('.copy').forEach(function(b){
+  b.addEventListener('click', function(){
+    var txt=$(b.dataset.copy).innerText;
+    var done=function(){ b.textContent='Copied'; setTimeout(function(){ b.textContent='Copy'; },1400); };
+    var fallback=function(){ var r=document.createRange(); r.selectNodeContents($(b.dataset.copy)); var s=window.getSelection(); s.removeAllRanges(); s.addRange(r); b.textContent='Selected, press Ctrl+C'; };
+    try{ navigator.clipboard.writeText(txt).then(done, fallback); } catch(e){ fallback(); }
+  });
+});
+
+function machineAt(x,y){
+  var hit=null, bd=1e9;
+  S.machines.forEach(function(m){ var p=mp(m), d=Math.hypot(p[0]-x,p[1]-y); if(d < mRadius(m)+10 && d<bd){ bd=d; hit=m; } });
+  return hit;
+}
+function localXY(e){ var r=cv.getBoundingClientRect(); return [e.clientX-r.left, e.clientY-r.top]; }
+cv.addEventListener('pointermove', function(e){
+  if(S.mode!=='play'){ hover=null; return; }
+  var p=localXY(e), m=machineAt(p[0],p[1]);
+  hover={x:p[0], y:p[1], m:m};
+  cv.style.cursor = m ? 'pointer' : 'crosshair';
+});
+cv.addEventListener('pointerleave', function(){ hover=null; });
+cv.addEventListener('click', function(e){
+  if(S.mode!=='play') return;
+  var p=localXY(e), m=machineAt(p[0],p[1]);
+  if(m){ toggleMachine(m); return; }
+  if(S.machines.length>=18) return;
+  var ll=unproj(p[0],p[1]);
+  var nm=addMachine(armed, ll[0], ll[1]);
+  fx({type:'ring', m:nm, dur:0.6, color:C.tron});
+});
+
+// ---------- stats ----------
+var lastStats=0;
+function updateStats(){
+  $('stDone').textContent = S.stats.done;
+  $('stUtil').textContent = Math.round(S.util*100)+'%';
+  $('stCrash').textContent = S.stats.crash;
+  $('stRec').textContent = S.stats.rec;
+  $('stLost').textContent = S.stats.lost;
+  $('stRawBox').hidden = S.workload!=='tune';
+}
+
+// ---------- loop ----------
+var last=now();
+function frame(){
+  // Real elapsed time drives the story, so it keeps pace on slow or throttled
+  // screens; the simulation catches up in small fixed substeps.
+  var T=now(), dt=Math.min(0.25, T-last); last=T;
+  if(S.mode==='story' && st.playing){
+    st.t += dt;
+    var sc=STORY[st.i];
+    if(sc.tick) sc.tick(st.t);
+    var bs=dotsEl.children;
+    if(sc.dur && bs[st.i]) bs[st.i].firstChild.style.width = clamp(st.t/sc.dur,0,1)*100+'%';
+    if(sc.dur && st.t>=sc.dur && st.i<STORY.length-1) storyEnter(st.i+1);
+  }
+  var simRunning = S.mode==='story' ? st.playing : S.running;
+  if(simRunning){ for(var rem=dt; rem>1e-6; rem-=0.05) step(Math.min(0.05,rem)*SIM); }
+  render(T);
+  if(T-lastStats>0.25){ lastStats=T; updateStats(); }
+  requestAnimationFrame(frame);
+}
+
+var rt=null;
+window.addEventListener('resize', function(){ clearTimeout(rt); rt=setTimeout(resize,150); });
+resize();
+setPlayIcon($('spPlay'), st.playing);
+setPlayIcon($('runBtn'), true);
+storyEnter(0);
+if(RM){ S.machines.forEach(function(m){ m.born=0; }); }
+requestAnimationFrame(frame);
+})();
+</script>
+
+</body>
+</html>
