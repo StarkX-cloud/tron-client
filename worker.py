@@ -213,6 +213,30 @@ _last_measured_latency_ms = None
 _last_measured_bw_down_mbps = None
 _last_measured_bw_up_mbps = None
 
+# Set when the master answers a worker-facing call with "I don't know you":
+# a 404 (not registered -- e.g. the master restarted and lost its in-memory
+# worker registry) or a 401/403 (the cached token isn't valid for this
+# master any more). Until the server started returning real status codes
+# for these, a rejected worker couldn't tell: /heartbeat answered a failed
+# auth check with `return {...}, 403`, which FastAPI serialized as HTTP 200
+# plus a JSON array body, so this process logged "heartbeat ok" and polled
+# a master that would never give it work again -- alive, registered
+# nowhere, and silent about it. main() now re-registers instead.
+_registration_rejected = False
+# Don't hammer /register_worker if the master keeps refusing (a genuinely
+# wrong TRON_API_AUTH_TOKEN, say) -- one attempt per interval, not one per
+# poll.
+REREGISTER_MIN_INTERVAL_SECONDS = float(os.environ.get("TRON_REREGISTER_MIN_INTERVAL_SECONDS", "15"))
+_last_reregister_attempt = 0.0
+
+
+def _note_master_rejection(status_code: int, where: str) -> None:
+    global _registration_rejected
+    if status_code in (401, 403, 404):
+        if not _registration_rejected:
+            print(f"[WORKER] master rejected {where} with HTTP {status_code} — re-registering")
+        _registration_rejected = True
+
 # How many heartbeats between bandwidth probes. A probe moves ~1.25MB, so
 # doing it every heartbeat would be wasteful; latency needs every-heartbeat
 # sampling, throughput changes far more slowly.
@@ -289,12 +313,13 @@ def heartbeat(auth_token, gpu_available: bool = False):
 
     start = time.time()
     try:
-        requests.post(
+        resp = requests.post(
             f"{TRON_MASTER_URL}/heartbeat/{WORKER_NAME}",
             headers={"X-TRON-AUTH": auth_token},
             json=payload,
             timeout=5,
         )
+        _note_master_rejection(resp.status_code, "heartbeat")
         _last_measured_latency_ms = (time.time() - start) * 1000.0
     except Exception:
         pass
@@ -303,6 +328,7 @@ def heartbeat(auth_token, gpu_available: bool = False):
 def fetch_next_job(auth_token):
     try:
         resp = requests.get(f"{TRON_MASTER_URL}/next_job/{WORKER_NAME}", headers={"X-TRON-AUTH": auth_token}, timeout=10)
+        _note_master_rejection(resp.status_code, "next_job")
         resp.raise_for_status()
         data = resp.json()
         return data.get("job")
@@ -418,6 +444,7 @@ def _heartbeat_while_busy(auth_token, gpu_available, stop_event, interval_second
 
 
 def main():
+    global _registration_rejected, _last_reregister_attempt
     auth_token = load_auth_token()
     if not auth_token:
         auth_token = register_worker()
@@ -431,6 +458,17 @@ def main():
     idle_ticks = 0
     while True:
         try:
+            if _registration_rejected and (time.time() - _last_reregister_attempt) >= REREGISTER_MIN_INTERVAL_SECONDS:
+                _last_reregister_attempt = time.time()
+                _registration_rejected = False
+                try:
+                    auth_token = register_worker()
+                except Exception as exc:
+                    print(f"[WORKER] re-registration failed: {exc}")
+                    _registration_rejected = True
+                    time.sleep(2)
+                    continue
+
             job = fetch_next_job(auth_token)
             if job:
                 # job["id"] is the real key queue_server.py uses everywhere

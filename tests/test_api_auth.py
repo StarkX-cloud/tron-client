@@ -117,10 +117,25 @@ def test_heartbeat_route_is_unaffected(guarded_client):
     list-endpoint gap: /workers (and the other read/list routes) now
     requires the same auth as /submit, since showing every tenant's
     worker names and job data to anyone with *a* valid key was itself
-    the gap. See that test file for the current coverage of /workers."""
+    the gap. See that test file for the current coverage of /workers.
+
+    What "unaffected" means precisely: the API token is not what opens
+    this route, and the worker's own registration token is — and that
+    rejection is now a real HTTP 403, not a `{...}, 403` tuple that
+    FastAPI served as a 200 with an array body while the worker logged
+    "heartbeat ok" and polled on forever."""
     tc, _ = guarded_client
     headers = {"X-TRON-AUTH": "correct-horse-battery-staple"}
     reg = _register(tc, headers=headers)
     assert reg.status_code == 200
     worker_name = reg.json()["worker_name"]
-    assert tc.post(f"/heartbeat/{worker_name}").status_code == 200
+    worker_token = reg.json()["auth_token"]
+
+    # The worker's own token opens it; the API token does not stand in
+    # for it, and neither does omitting the header.
+    assert tc.post(
+        f"/heartbeat/{worker_name}", headers={"X-TRON-AUTH": worker_token}
+    ).status_code == 200
+    assert tc.post(f"/heartbeat/{worker_name}").status_code == 403
+    assert tc.post(f"/heartbeat/{worker_name}", headers=headers).status_code == 403
+    assert tc.post("/heartbeat/nobody-by-that-name").status_code == 404

@@ -365,6 +365,42 @@ def _resolve_tenant(request: Request) -> str:
         return DEFAULT_TENANT_ID
     return TENANT_KEYS.get(request.headers.get("X-TRON-AUTH"), DEFAULT_TENANT_ID)
 
+
+def _require_worker_auth(worker_name: str, request: Request) -> None:
+    """Fail-CLOSED authentication for the worker-facing routes
+    (/heartbeat, /next_job, /complete). Raises 404 for a name this server
+    doesn't know and 403 for a caller who can't prove it is that worker.
+
+    This closes the largest hole a product audit of this server found (see
+    writeup/product-readiness-audit.md): /next_job and /complete had no
+    access control of any kind, so anyone who could reach the master and
+    knew a worker's name could drain the queue — receiving each job's
+    cloudpickled function payload and its arguments, i.e. the submitter's
+    own code — and anyone at all could POST a fabricated result to
+    /complete/{job_id} that the submitter's /status call would then return
+    as genuine. Both were reproduced against the running app, not
+    theorized. Confidentiality and result integrity were each gone for the
+    price of one unauthenticated HTTP request.
+
+    The token this checks is the random one /register_worker issues to
+    every worker unconditionally — including when neither TRON_TENANTS nor
+    TRON_API_AUTH_TOKEN is configured — so this check is real even in a
+    single-tenant local deployment, and it needs no new configuration to
+    start working. worker.py has always sent it on these calls; the server
+    simply never looked at it except on /heartbeat.
+    """
+    _refuse_if_plain_http(request)
+    with lock:
+        worker = workers.get(worker_name)
+        stored_token = None if worker is None else worker.get("auth_token")
+    if worker is None:
+        raise HTTPException(status_code=404, detail="worker not registered")
+    if stored_token:
+        supplied = request.headers.get("X-TRON-AUTH")
+        if not supplied or not hmac.compare_digest(supplied, stored_token):
+            raise HTTPException(status_code=403, detail="invalid worker auth token")
+
+
 # Persisted alongside the spine; each finished training session appends one
 # TrainingOutcome (accuracy delta vs. untrained init, over total local steps).
 training_outcomes = OutcomeLog(storage_path=str(_SPINE_DIR / "outcomes.json")) if HAS_OUTCOMES else None
@@ -455,12 +491,12 @@ def health():
 # SESSIONS
 # =========================
 
-@app.post("/create_session")
+@app.post("/create_session", dependencies=[Depends(_require_api_auth)])
 def create_session():
     session_id = sessions.create_session()
     return {"session_id": session_id}
 
-@app.get("/session/{session_id}")
+@app.get("/session/{session_id}", dependencies=[Depends(_require_api_auth)])
 def get_session(session_id: str):
     return sessions.get(session_id) or {"status": "not_found"}
 
@@ -657,23 +693,21 @@ def heartbeat(worker_name: str, request: Request, payload: dict = None):
     reads; see tron/spine/topology.py and tron_runtime/global_brain.py.
     """
 
-    auth_token = request.headers.get("X-TRON-AUTH")
+    # Fail-closed, and now with a real HTTP status code. This used to
+    # `return {...}, 403` — a Python tuple, which FastAPI serializes as
+    # **HTTP 200 with a JSON array body**. So a worker whose token was
+    # rejected got a 200 back, logged "heartbeat ok", and kept polling
+    # forever without ever learning it was not registered; the only way
+    # to notice was to read the body, which worker.py didn't. Raising
+    # closes that: the status line now says what happened, and worker.py
+    # re-registers on a 403/404 instead of running blind.
+    _require_worker_auth(worker_name, request)
 
     with lock:
-        if worker_name not in workers:
-            return {"alive": False, "error": "worker not registered"}, 404
-
-        worker = workers[worker_name]
-
-        # Fail-closed: if this worker has a token on file, the caller must
-        # present a matching one — omitting the header is not a bypass.
-        # (The prior version only checked `if ... and auth_token`, so a
-        # caller who simply left the header off skipped validation
-        # entirely — silently equivalent to no auth at all.)
-        stored_token = worker.get("auth_token")
-        if stored_token:
-            if not auth_token or not hmac.compare_digest(auth_token, stored_token):
-                return {"alive": False, "error": "invalid auth token"}, 403
+        worker = workers.get(worker_name)
+        if worker is None:
+            # Raced with a deregistration between the auth check and here.
+            raise HTTPException(status_code=404, detail="worker not registered")
 
         worker["last_heartbeat"] = time.time()
         if payload:
@@ -757,11 +791,19 @@ async def probe_sink(request: Request):
 
 
 @app.post("/heartbeat")
-def heartbeat_alias(payload: dict):
+def heartbeat_alias(payload: dict, request: Request):
+    """Compatibility alias that takes the worker name in the body.
+
+    This called `heartbeat(worker_name)` with no `request` argument, which
+    is a TypeError against that function's signature — so this route had
+    been returning a 500 for every caller. Fixed by forwarding both the
+    request (needed for the auth header) and the payload, so the alias
+    behaves exactly like /heartbeat/{worker_name}.
+    """
     worker_name = payload.get("worker_name")
     if not worker_name:
-        return {"alive": False, "error": "missing worker_name"}
-    return heartbeat(worker_name)
+        raise HTTPException(status_code=400, detail="missing worker_name")
+    return heartbeat(worker_name, request, payload)
 
 # =========================
 # SUBMIT JOB
@@ -1037,7 +1079,7 @@ def scheduler_whatif(payload: dict = None, tenant_id: str = Depends(_resolve_ten
     }
 
 
-@app.post("/training/run_demo")
+@app.post("/training/run_demo", dependencies=[Depends(_require_api_auth)])
 def run_training_demo(payload: dict = None):
     """Run the Phase 3 local-SGD demo, recording it into this server's
     own execution spine (see tron/training/spine_integration.py) so
@@ -1294,7 +1336,17 @@ def _claim_job(worker_name: str, job: dict) -> str:
 
 
 @app.get("/next_job/{worker_name}")
-def next_job(worker_name: str):
+def next_job(worker_name: str, request: Request):
+    """Hand this worker its next job.
+
+    Authenticated as of the pilot-blocker fixes: this route handed out the
+    job's `function` payload — the submitter's own cloudpickled code and
+    arguments — to anyone who knew a worker's name, with no credential of
+    any kind. Worse than a read: the job is *claimed* by the call, so a
+    stranger polling this URL both reads the customer's code and stops the
+    real worker from ever running it, silently.
+    """
+    _require_worker_auth(worker_name, request)
 
     claimed_job = None
     scale_state = None
@@ -1397,14 +1449,44 @@ def next_job(worker_name: str):
 # =========================
 
 @app.post("/complete/{job_id}")
-def complete(job_id: str, result: dict):
+def complete(job_id: str, result: dict, request: Request):
+    """Record a finished job's result.
 
+    Authenticated *by ownership* as of the pilot-blocker fixes. This route
+    had no access control at all, so anyone could post any payload for any
+    job id and the submitter's /status call would hand it back as the
+    genuine result — reproduced against the running app. A token alone
+    wouldn't be enough either: the right question is not "is this caller a
+    worker" but "is this caller *the* worker this job was given to," so
+    the owner is read out of `running_jobs` and only that worker's own
+    registration token is accepted.
+
+    A result for a job that no worker currently holds is refused with a
+    409 rather than accepted. That is the forgery case, and it is also the
+    stale case: if the watchdog already requeued this job because its
+    worker went silent, another worker owns it now, and a late result from
+    the presumed-dead one must not overwrite the one that is actually
+    coming. The submitter still gets a real result from the live holder.
+    """
     runtime = 0
     worker_name = None
 
     if isinstance(result, dict) and "result" in result and len(result) == 1:
         # Workers currently wrap payloads as {"result": actual_result}
         result = result["result"]
+
+    with lock:
+        if job_id not in job_store:
+            return {"ok": False}
+        running = running_jobs.get(job_id)
+        owner = None if running is None else running.get("worker")
+
+    if owner is None:
+        raise HTTPException(
+            status_code=409,
+            detail="job is not currently assigned to any worker — nothing to complete",
+        )
+    _require_worker_auth(owner, request)
 
     with lock:
 
@@ -1448,12 +1530,14 @@ def complete(job_id: str, result: dict):
 
 
 @app.post("/complete_job")
-def complete_job(payload: dict):
+def complete_job(payload: dict, request: Request):
+    """Compatibility alias taking the job id in the body. Same ownership
+    authentication as /complete/{job_id} — it forwards to it."""
     job_id = payload.get("job_id")
     result = payload.get("result", {})
     if not job_id:
         return {"ok": False, "error": "missing job_id"}
-    return complete(job_id, result)
+    return complete(job_id, result, request)
 
 # =========================
 # MATCH LOOP (Phase 2b): periodic global assignment
@@ -1607,8 +1691,19 @@ def _watchdog_loop():
 # STREAM
 # =========================
 
-@app.get("/stream/{job_id}")
-async def stream(job_id: str):
+@app.get("/stream/{job_id}", dependencies=[Depends(_require_api_auth)])
+async def stream(job_id: str, tenant_id: str = Depends(_resolve_tenant)):
+    """Server-sent events for one job.
+
+    This was wide open: the live event stream of any job — including its
+    worker names, timings and completion payload hashes — was readable by
+    anyone with the id. It now requires the same tenant key as /status and
+    refuses another tenant's job the same way, by not confirming it
+    exists.
+    """
+    job = job_store.get(job_id)
+    if job is not None and job.get("tenant_id", DEFAULT_TENANT_ID) != tenant_id:
+        raise HTTPException(status_code=404, detail="not_found")
 
     async def generator():
 
