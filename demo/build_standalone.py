@@ -8,11 +8,12 @@ import sys
 from pathlib import Path
 
 src = Path(sys.argv[1]).read_text(encoding="utf-8")
-head, body = src.split('<div class="wrap">', 1)
+marker = '<div class="wrap'
+head, body = src.split(marker, 1)
 out = (
     '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
     '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
-    + head + '</head>\n<body>\n<div class="wrap">' + body + '\n</body>\n</html>\n'
+    + head + '</head>\n<body>\n' + marker + body + '\n</body>\n</html>\n'
 )
 repo = Path(__file__).resolve().parent.parent
 for dest in (repo / "demo" / "tron-playground.html", repo / "docs" / "index.html"):
