@@ -1497,3 +1497,24 @@ technical design behind each phase.
   walks that pilot through `pip install`/`@tron.remote` by hand. See
   `writeup/strategic-recommendation-compute-intelligence-layer.md` for
   the fuller honest take on pilot-readiness.
+- [x] **(2026-12-04) Ran the pilot integration for real, as a customer
+  would, and fixed what broke.** Installed from the GitHub link into a
+  clean environment, joined a `tron-worker` to the live master as the
+  `demo` tenant, and ran the playground page's own code. Two real bugs
+  surfaced. (1) `@tron.remote` runs the function locally first by default,
+  so the documented snippet never touched the pool; the page now shows
+  `@tron.remote(local_first=False)`. (2) `ensure_server` checked the
+  configured server with a 0.5s timeout. Over the internet that failed,
+  so it tried to launch `queue_server.py` locally (not in the pip
+  package) and crashed. A configured remote server is now waited on
+  (10s per try, 90s total) and never replaced by a local one
+  (`tests/test_remote_server_config.py`). After the fix, the job ran
+  in the worker process via the live master with a 6.5s round trip.
+  **Operational gotcha found on the way:** the Render free tier has no
+  persistent disk and redeploys on every push, so tenants created via
+  `POST /admin/tenants` are wiped by the next deploy. Tenants that must
+  survive go in `TRON_TENANTS` (the `demo` tenant is now seeded there).
+  A paid persistent disk or an external store would fix this properly.
+  **Still true:** a CTO can't try TRON without a key from us. There is
+  no self-serve signup, and handing out one shared public key would let
+  strangers' code run on each other's workers.
