@@ -286,6 +286,13 @@ class TronConfig:
         """Ensure a TRON server is available, else start a local one."""
         # If a configured server is already available, use it.
         current_url = self._env_server_url() or self.server_url
+        if current_url and not self._is_local_url(current_url):
+            # A remote server was configured on purpose (set_config_url or
+            # TRON_SERVER_URL). Starting a local one instead would silently send
+            # the caller's jobs somewhere they didn't ask for -- and a pip install
+            # doesn't even ship queue_server.py, so it crashed. Wait for the real
+            # server instead: hosted masters can take up to a minute to wake.
+            return self._wait_for_remote(current_url.rstrip("/"))
         if current_url:
             current_url = current_url.rstrip("/")
             if self._is_server_alive(current_url):
@@ -333,6 +340,22 @@ class TronConfig:
                 return
             time.sleep(0.25)
         raise RuntimeError(f"Timed out waiting for TRON server at {url}")
+
+    def _wait_for_remote(self, url: str, timeout: float = 90.0) -> str:
+        """Wait for a configured remote server, with per-try timeouts long
+        enough for real internet latency and a hosted master's cold start."""
+        start = time.time()
+        while True:
+            if self._is_server_alive(url, timeout=10.0):
+                self.set_url(url)
+                self._discovered = True
+                return url
+            if time.time() - start > timeout:
+                raise ConnectionError(
+                    f"[TRON] Could not reach the TRON server at {url} after "
+                    f"{timeout:.0f}s. Check the URL and your network connection."
+                )
+            time.sleep(2.0)
 
     def set_url(self, url: str) -> None:
         """Explicitly set server URL."""

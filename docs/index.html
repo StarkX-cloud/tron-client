@@ -212,17 +212,18 @@ import tron
 tron.set_config_url("https://your-tron-server")
 tron.set_auth_token("YOUR_TENANT_KEY")
 
-<span class="dec">@tron.remote</span>
+<span class="dec">@tron.remote(local_first=False)</span>   <span class="cm"># always run on your pool</span>
 def fine_tune(batch):
     ...
 
-fine_tune(batch).get()   <span class="cm"># runs on your pool</span></pre>
+fine_tune(batch).get()</pre>
       <button class="copy" type="button" data-copy="codeA">Copy</button>
     </div>
     <div class="card">
       <h2>2 · On each machine you want in the pool</h2>
 <pre id="codeB">pip install "tron-client[worker] @ git+https://github.com/StarkX-cloud/tron-client"
 
+<span class="cm"># Linux or macOS</span>
 TRON_MASTER_URL=https://your-tron-server \
 TRON_API_AUTH_TOKEN=YOUR_TENANT_KEY \
 tron-worker</pre>
@@ -615,7 +616,7 @@ function render(T){
 var $ = function(id){ return document.getElementById(id); };
 var caption=$('caption'), codeOv=$('codeOv'), codeTyped=$('codeTyped'), sizeOv=$('sizeOv'), realOv=$('realOv'),
     realAcc=$('realAcc'), realLine=$('realLine'), chip=$('chip'), bench=$('bench'), cta=$('cta');
-var CODE = 'import tron\ntron.set_config_url("https://your-tron")\ntron.set_auth_token("YOUR_KEY")\n\n@tron.remote\ndef train(batch): ...';
+var CODE = 'import tron\ntron.set_config_url("https://your-tron")\ntron.set_auth_token("YOUR_KEY")\n\n@tron.remote(local_first=False)\ndef train(batch): ...';
 function setCaption(txt){
   caption.classList.add('hide');
   setTimeout(function(){ caption.textContent = txt; caption.classList.remove('hide'); }, RM ? 0 : 220);
