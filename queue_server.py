@@ -29,6 +29,7 @@ except Exception as import_error:
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 import uuid
@@ -132,6 +133,12 @@ if _USE_FASTAPI:
     _grid_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tron", "grid")
     if os.path.isdir(_grid_dir):
         app.mount("/grid", StaticFiles(directory=_grid_dir, html=True), name="grid")
+    # Operator console: create pilots, watch every tenant, revoke. It's a
+    # static page that calls /admin/* with the admin token the operator
+    # types in; the page itself holds no secrets.
+    _console_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tron", "console")
+    if os.path.isdir(_console_dir):
+        app.mount("/console", StaticFiles(directory=_console_dir, html=True), name="console")
 
 # =========================
 # STATE INIT
@@ -218,9 +225,10 @@ DEFAULT_TENANT_ID = "default"
 # this file reads directly, so a runtime-provisioned tenant is live
 # immediately, no restart required.
 _TENANTS_FILE = _SPINE_DIR / "tenants.json"
+_TENANT_META_FILE = _SPINE_DIR / "tenant_meta.json"
 
 
-def _load_tenant_keys() -> dict:
+def _env_tenant_keys() -> dict:
     keys: dict = {}
     for _pair in (os.environ.get("TRON_TENANTS") or "").split(","):
         _pair = _pair.strip()
@@ -229,25 +237,33 @@ def _load_tenant_keys() -> dict:
         _key, _, _tenant_id = _pair.partition(":")
         if _key and _tenant_id:
             keys[_key] = _tenant_id
-    if _TENANTS_FILE.exists():
-        try:
-            keys.update(json.loads(_TENANTS_FILE.read_text()))
-        except Exception:
-            pass  # corrupt/unreadable file -- fall back to the env-seeded tenants only
     return keys
 
 
+def _read_json(path: Path) -> dict:
+    if path.exists():
+        try:
+            return json.loads(path.read_text())
+        except Exception:
+            pass  # corrupt/unreadable -- treat as empty
+    return {}
+
+
+ENV_TENANT_KEYS: dict = _env_tenant_keys()
+TENANT_KEYS: dict = {**ENV_TENANT_KEYS, **_read_json(_TENANTS_FILE)}
+# Display name and creation time per tenant_id, for the admin console.
+TENANT_META: dict = _read_json(_TENANT_META_FILE)
+
+
 def _persist_tenant_keys() -> None:
-    """Caller must already hold `lock`. Only the runtime-provisioned
-    tenants are written here, same keys TENANT_KEYS already holds --
-    TRON_TENANTS-seeded entries get re-read from the environment on
-    every restart anyway, so persisting them too would just be a second,
-    potentially stale copy of the same thing."""
+    """Caller must already hold `lock`. Writes only the tenants created at
+    runtime. TRON_TENANTS entries are re-read from the environment on every
+    start; writing them here too used to mean a key removed from
+    TRON_TENANTS (to revoke it) silently came back from this file."""
     _TENANTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    _TENANTS_FILE.write_text(json.dumps(TENANT_KEYS))
-
-
-TENANT_KEYS: dict = _load_tenant_keys()
+    runtime = {k: v for k, v in TENANT_KEYS.items() if k not in ENV_TENANT_KEYS}
+    _TENANTS_FILE.write_text(json.dumps(runtime))
+    _TENANT_META_FILE.write_text(json.dumps(TENANT_META))
 
 
 def _refuse_if_plain_http(request: Request) -> None:
@@ -324,9 +340,15 @@ def _require_api_auth(request: Request) -> None:
         if not supplied or supplied not in TENANT_KEYS:
             raise HTTPException(status_code=401, detail="missing or invalid X-TRON-AUTH token")
         return
-    if not API_AUTH_TOKEN:
+    if API_AUTH_TOKEN:
+        _check_tron_auth_header(request, API_AUTH_TOKEN)
         return
-    _check_tron_auth_header(request, API_AUTH_TOKEN)
+    if ADMIN_TOKEN:
+        # A server someone is administering (TRON_ADMIN_TOKEN set) with no
+        # tenants left -- none created yet, or the last pilot revoked --
+        # must stay closed. Falling through to the open dev default here
+        # would mean revoking the last pilot opened the server to anyone.
+        raise HTTPException(status_code=401, detail="no tenants are configured on this server")
 
 
 def _resolve_tenant(request: Request) -> str:
@@ -455,23 +477,120 @@ def get_session(session_id: str):
 # _require_admin_auth for why it fails closed when unset, unlike every
 # other gate in this file).
 
+_TENANT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,39}$")
+
+
 @app.post("/admin/tenants", dependencies=[Depends(_require_admin_auth)])
 def create_tenant(payload: dict, request: Request):
-    tenant_id = (payload or {}).get("tenant_id")
-    if not tenant_id or not isinstance(tenant_id, str):
-        raise HTTPException(status_code=400, detail="tenant_id (string) is required")
+    payload = payload or {}
+    tenant_id = payload.get("tenant_id")
+    if not isinstance(tenant_id, str) or not _TENANT_ID_RE.match(tenant_id):
+        raise HTTPException(
+            status_code=400,
+            detail="tenant_id is required: 2-40 lowercase letters, digits or hyphens, e.g. 'acme-ai'",
+        )
+    label = str(payload.get("label") or tenant_id)[:80]
     with lock:
         if tenant_id in TENANT_KEYS.values():
             raise HTTPException(status_code=409, detail=f"tenant_id {tenant_id!r} already exists")
         api_key = secrets.token_urlsafe(24)
         TENANT_KEYS[api_key] = tenant_id
+        TENANT_META[tenant_id] = {"label": label, "created_at": time.time()}
         _persist_tenant_keys()
     base_url = str(request.base_url).rstrip("/")
     return {
         "tenant_id": tenant_id,
+        "label": label,
         "api_key": api_key,
+        "server_url": base_url,
         "grid_url": f"{base_url}/grid/?token={api_key}",
+        # What to add to TRON_TENANTS for this pilot to survive a redeploy on
+        # a host with no persistent disk (the current Render free plan).
+        "permanent_entry": f"{api_key}:{tenant_id}",
     }
+
+
+def _job_failed(job: dict) -> bool:
+    result = job.get("result")
+    return job.get("status") == "failed" or (isinstance(result, dict) and result.get("status") == "error")
+
+
+@app.get("/admin/overview", dependencies=[Depends(_require_admin_auth)])
+def admin_overview(request: Request):
+    """Every tenant at a glance, for the operator console: their machines,
+    jobs and last activity. Never includes any tenant's key."""
+    now = time.time()
+    env_ids = set(ENV_TENANT_KEYS.values())
+    with lock:
+        tenant_ids = sorted(set(TENANT_KEYS.values()))
+        out = []
+        for tid in tenant_ids:
+            ws = [w for w in workers.values() if w.get("tenant_id", DEFAULT_TENANT_ID) == tid]
+            jobs = [j for j in job_store.values() if j.get("tenant_id", DEFAULT_TENANT_ID) == tid]
+            running = [r for r in running_jobs.values() if r.get("job", {}).get("tenant_id", DEFAULT_TENANT_ID) == tid]
+            queued = [j for j in job_queue if j.get("tenant_id", DEFAULT_TENANT_ID) == tid]
+            worker_rows = []
+            for w in sorted(ws, key=lambda w: w.get("name", "")):
+                seen = now - w.get("last_heartbeat", 0)
+                online = w.get("status") != "offline" and seen <= HEARTBEAT_TIMEOUT_SECONDS
+                worker_rows.append({
+                    "name": w.get("name"), "location": w.get("location"), "gpu": bool(w.get("gpu")),
+                    "memory_gb": w.get("memory_gb"), "busy": w.get("status") == "busy",
+                    "online": online, "last_seen_seconds": round(seen, 1),
+                })
+            activity = [j.get("submitted_at", 0) for j in jobs] + [w.get("last_heartbeat", 0) for w in ws]
+            recent = sorted(jobs, key=lambda j: j.get("submitted_at", 0), reverse=True)[:5]
+            meta = TENANT_META.get(tid, {})
+            out.append({
+                "tenant_id": tid,
+                "label": meta.get("label", tid),
+                "created_at": meta.get("created_at"),
+                "permanent": tid in env_ids,
+                "workers": worker_rows,
+                "workers_online": sum(1 for r in worker_rows if r["online"]),
+                "queued": len(queued),
+                "running": len(running),
+                "completed": sum(1 for j in jobs if j.get("status") == "completed" and not _job_failed(j)),
+                "failed": sum(1 for j in jobs if _job_failed(j)),
+                "last_activity_seconds": round(now - max(activity), 1) if activity else None,
+                "recent_jobs": [
+                    {"id": j.get("id"), "status": "failed" if _job_failed(j) else j.get("status"),
+                     "age_seconds": round(now - j.get("submitted_at", now), 1),
+                     "runtime_seconds": round(j["runtime"], 1) if j.get("runtime") else None}
+                    for j in recent
+                ],
+            })
+    return {"server_url": str(request.base_url).rstrip("/"), "tenants": out}
+
+
+@app.post("/admin/tenants/{tenant_id}/revoke", dependencies=[Depends(_require_admin_auth)])
+def revoke_tenant(tenant_id: str):
+    """End a pilot: its key stops working at once, its machines are dropped
+    from the pool, and anything it still had queued is cancelled."""
+    with lock:
+        keys = [k for k, v in TENANT_KEYS.items() if v == tenant_id]
+        if not keys:
+            raise HTTPException(status_code=404, detail=f"no tenant {tenant_id!r}")
+        for k in keys:
+            del TENANT_KEYS[k]
+        dropped = [n for n, w in workers.items() if w.get("tenant_id") == tenant_id]
+        for n in dropped:
+            del workers[n]
+            pending_assignment.pop(n, None)
+        cancelled = [j for j in job_queue if j.get("tenant_id") == tenant_id]
+        job_queue[:] = [j for j in job_queue if j.get("tenant_id") != tenant_id]
+        for j in cancelled:
+            if j["id"] in job_store:
+                job_store[j["id"]]["status"] = "cancelled"
+        TENANT_META.pop(tenant_id, None)
+        _persist_tenant_keys()
+    body = {"tenant_id": tenant_id, "workers_removed": len(dropped), "jobs_cancelled": len(cancelled)}
+    if any(k in ENV_TENANT_KEYS for k in keys):
+        body["warning"] = (
+            "This tenant is also listed in TRON_TENANTS, so it will come back on the next "
+            "restart unless you remove it there too."
+        )
+    return body
 
 
 @app.get("/admin/tenants", dependencies=[Depends(_require_admin_auth)])

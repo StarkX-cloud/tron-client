@@ -209,8 +209,8 @@ footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-
 pip install git+https://github.com/StarkX-cloud/tron-client
 
 import tron
-tron.set_config_url("https://your-tron-server")
-tron.set_auth_token("YOUR_TENANT_KEY")
+tron.set_config_url("https://tron-master-5184.onrender.com")
+tron.set_auth_token("YOUR_PILOT_KEY")
 
 <span class="dec">@tron.remote(local_first=False)</span>   <span class="cm"># always run on your pool</span>
 def fine_tune(batch):
@@ -224,12 +224,13 @@ fine_tune(batch).get()</pre>
 <pre id="codeB">pip install "tron-client[worker] @ git+https://github.com/StarkX-cloud/tron-client"
 
 <span class="cm"># Linux or macOS</span>
-TRON_MASTER_URL=https://your-tron-server \
-TRON_API_AUTH_TOKEN=YOUR_TENANT_KEY \
+TRON_MASTER_URL=https://tron-master-5184.onrender.com \
+TRON_API_AUTH_TOKEN=YOUR_PILOT_KEY \
 tron-worker</pre>
       <button class="copy" type="button" data-copy="codeB">Copy</button>
     </div>
   </section>
+  <p class="hint" style="margin:0">Each pilot company gets its own key from the TRON team. Your key only ever runs jobs on machines you connect with it.</p>
 
   <footer>
     The playground is a simulation that follows TRON's real scheduling rules: a job only goes to a machine with enough memory, placement favours nearby machines, and a worker that misses heartbeats for 20 seconds is marked dead and its job is requeued. The "ran for real" scene replays a run captured on Dec 3, 2026: a model trained across Newark, Singapore and Fremont went from 28.8% to 85.3% accuracy, and a worker killed by hand was detected after 41.9 seconds while its job finished on Newark. The 282 MB vs 384 KB figure is measured on Pythia-70M with LoRA.
