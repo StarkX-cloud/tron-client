@@ -7,6 +7,15 @@ services:
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
     startCommand: python queue_server.py
     healthCheckPath: /health
+    # NOTE on recovery: queue_server.py rebuilds the job queue, the jobs
+    # in flight and every finished result from the spine event log at
+    # startup (see _restore_state_from_spine), so a restart is a blip
+    # rather than data loss — but only where that log is on a disk that
+    # survives the restart. This free plan has no persistent disk and
+    # redeploys on every push, which wipes TRON_SPINE_DIR along with any
+    # tenant provisioned through POST /admin/tenants. For a deployment
+    # where recovery is supposed to mean anything, attach a persistent
+    # disk and point TRON_SPINE_DIR at it.
     envVars:
       - key: PYTHON_VERSION
         value: "3.12"

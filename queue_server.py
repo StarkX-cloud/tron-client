@@ -65,6 +65,7 @@ from tron.spine import (
     ArtifactStore,
     EventLog,
     Task,
+    TaskStatus,
     TopologyMap,
     content_hash,
     infeasibility_reason,
@@ -944,7 +945,32 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
             "tenant_id": tenant_id,
         }
 
-    emit(job_id, "queued", {"fn_hash": fn_artifact.artifact_id, "input_hashes": []})
+    # The scheduling fields go onto the `queued` event's metadata, not just
+    # into the in-memory job dict, because the event log is the only thing
+    # that survives a restart. Without them a restarted master could see
+    # from the log that a job existed and still have no idea what it
+    # required — which tenant owns it, whether it needs a GPU, how much
+    # memory — so it could not legitimately be scheduled again. The
+    # function payload itself is already recoverable: it is a
+    # content-addressed artifact, keyed by this fn_hash. `source` marks the
+    # events that came through /submit, so restore can tell a real job from
+    # a training-session task that shares the same log.
+    emit(job_id, "queued", {
+        "fn_hash": fn_artifact.artifact_id,
+        "input_hashes": [],
+        "metadata": {
+            "source": "submit",
+            "tenant_id": tenant_id,
+            "task_type": enriched_job["task_type"],
+            "priority": enriched_job["priority"],
+            "gpu": enriched_job["gpu"],
+            "memory_gb": enriched_job["memory_gb"],
+            "compute_weight": enriched_job["compute_weight"],
+            "transfer_bytes": enriched_job["transfer_bytes"],
+            "required_memory_gb": enriched_job["required_memory_gb"],
+            "submitted_at": enriched_job["submitted_at"],
+        },
+    })
 
     return {
         "job_id": job_id,
@@ -1720,6 +1746,148 @@ def _run_match_cycle():
         emit(job_id, "unschedulable", {"reason": summary, "idle_workers_considered": worker_count})
 
 
+def _restore_state_from_spine() -> dict:
+    """Rebuild the job queue and job store from the durable event log.
+
+    Blocker 4 from writeup/product-readiness-audit.md. job_queue,
+    job_store, workers, running_jobs and pending_assignment are plain
+    module-level Python objects, and nothing ever read the event log back
+    at startup — so a master restart (a redeploy, an OOM, a free-tier
+    spin-down) silently lost every queued job, every job in flight, and
+    every result a submitter hadn't polled yet. /status for a job that
+    existed a minute earlier returned nothing. The log's own docstring
+    already claimed to be "the one that survives a restart and is what
+    recovery/replay reads from"; it delivered replay and audit, not
+    recovery. This is the missing half.
+
+    What comes back:
+
+    - A job that reached completed/failed is restored with its result,
+      read back out of the content-addressed artifact store by the
+      output_hash the log recorded. A submitter polling /status across a
+      restart gets its real answer instead of a 'never heard of it'.
+    - A job that was queued, assigned, running or requeued goes back on
+      the queue to run again, with its function payload re-read from the
+      artifact store by fn_hash and its requirements from the queued
+      event's metadata. Its original job_id is preserved, so the
+      submitter's existing MagicFuture resolves normally.
+
+    What deliberately does not come back: `workers` and `running_jobs`.
+    Every worker's auth token was issued by the process that just died,
+    and worker.py now re-registers when the master answers 404, so the
+    pool reassembles itself from the live machines rather than from a
+    record of machines that may no longer exist. Which means anything
+    that was mid-flight has to run again — at-least-once, the same
+    guarantee the watchdog's requeue path already gives.
+
+    Only tasks whose `queued` event carries `metadata.source == "submit"`
+    are considered, so a distributed-training session's tasks (which
+    share this log) are replayed by the Grid but never resurrected as
+    jobs.
+
+    Called from __main__, not at import. The same reasoning as the
+    watchdog and match threads: importing the ASGI app for a test must
+    not start resurrecting whatever is in the ambient spine directory.
+    """
+    summary = {"completed": 0, "requeued": 0, "unrecoverable": 0}
+    try:
+        tasks = event_log.snapshot()
+    except Exception as exc:  # a corrupt or unreadable log must not stop the server booting
+        print(f"[TRON] could not read the spine log to restore state: {exc}")
+        return summary
+
+    requeued_ids = []
+    for task_id, task in tasks.items():
+        metadata = task.metadata or {}
+        if metadata.get("source") != "submit":
+            continue
+
+        # Idempotent: a job this process already knows about is left alone.
+        # Without this, a restart loop (or any second call) would multiply
+        # the queue — the same work re-derived once per attempt.
+        with lock:
+            if task_id in job_store:
+                continue
+
+        tenant_id = metadata.get("tenant_id", DEFAULT_TENANT_ID)
+        submitted_at = metadata.get("submitted_at", time.time())
+
+        if task.status in (TaskStatus.COMPLETED, TaskStatus.FAILED):
+            entry = {
+                "id": task_id,
+                "status": "completed",
+                "submitted_at": submitted_at,
+                "fn_hash": task.fn_hash,
+                "tenant_id": tenant_id,
+            }
+            if task.output_hash:
+                entry["output_hash"] = task.output_hash
+                try:
+                    entry["result"] = json.loads(artifact_store.get(task.output_hash))
+                except Exception:
+                    # The event says it completed, so report that honestly
+                    # even when the payload itself can't be read back.
+                    entry["result"] = {
+                        "status": "error",
+                        "error": "result artifact missing or unreadable after a master restart",
+                    }
+            with lock:
+                job_store[task_id] = entry
+            summary["completed"] += 1
+            continue
+
+        if not task.fn_hash or not artifact_store.exists(task.fn_hash):
+            summary["unrecoverable"] += 1
+            continue
+        try:
+            function = artifact_store.get(task.fn_hash).decode("utf-8")
+        except Exception:
+            summary["unrecoverable"] += 1
+            continue
+
+        job = {
+            "id": task_id,
+            "tenant_id": tenant_id,
+            "task_type": metadata.get("task_type", "remote"),
+            "prompt": metadata.get("prompt", ""),
+            "priority": int(metadata.get("priority", 1)),
+            "gpu": bool(metadata.get("gpu", False)),
+            "memory_gb": float(metadata.get("memory_gb", 1) or 1),
+            "submitted_at": submitted_at,
+            "function": function,
+            "fn_hash": task.fn_hash,
+            "compute_weight": metadata.get("compute_weight", 1),
+            "transfer_bytes": float(metadata.get("transfer_bytes", 0) or 0),
+            "required_memory_gb": float(metadata.get("required_memory_gb", 0) or 0),
+            "requeue_count": int(metadata.get("requeue_count", 0)),
+        }
+        with lock:
+            job_queue.append(job)
+            job_store[task_id] = {
+                "id": task_id,
+                "status": "queued",
+                "submitted_at": submitted_at,
+                "fn_hash": task.fn_hash,
+                "tenant_id": tenant_id,
+            }
+        summary["requeued"] += 1
+        requeued_ids.append(task_id)
+
+    # Record the resurrection in the log itself, outside the lock (emit
+    # takes it). A task that read RUNNING is genuinely queued again now,
+    # and the log should say so rather than leaving a dangling "started"
+    # as the last word on it.
+    for task_id in requeued_ids:
+        emit(task_id, "requeued", {"reason": "master_restart"})
+
+    if any(summary.values()):
+        print(
+            f"[TRON] restored from the spine log: {summary['requeued']} job(s) requeued, "
+            f"{summary['completed']} finished result(s), {summary['unrecoverable']} unrecoverable"
+        )
+    return summary
+
+
 def _match_loop():
     """Run _run_match_cycle on a fixed interval. Anything it decides is
     placed in `pending_assignment` and served the next time that worker
@@ -1875,6 +2043,11 @@ if __name__ == "__main__":
     print(f"TRON CORE STARTING on {host}:{port}")
 
     if _USE_FASTAPI:
+        # Before accepting traffic: bring back whatever the previous
+        # process was holding in memory when it stopped. See
+        # _restore_state_from_spine -- a restart used to lose the whole
+        # queue and every unpolled result.
+        _restore_state_from_spine()
         watchdog_thread = threading.Thread(target=_watchdog_loop, daemon=True)
         watchdog_thread.start()
         match_thread = threading.Thread(target=_match_loop, daemon=True)
