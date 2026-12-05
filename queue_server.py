@@ -196,7 +196,11 @@ training_sessions = TrainingSessionRegistry()
 # header — set via shard_worker.py's --auth-token / RequestsTransport's
 # auth_token. Unset (the local-dev/test default) means no check at all,
 # so existing tests and the loopback example are unaffected.
-TRAINING_AUTH_TOKEN = os.environ.get("TRON_TRAINING_AUTH_TOKEN") or None
+
+
+def _training_auth_token():
+    """Read live, not captured at import — see _active_tenant_keys."""
+    return os.environ.get("TRON_TRAINING_AUTH_TOKEN") or None
 
 # Auth for the core job API: /submit (ships arbitrary cloudpickle code to
 # run on a worker) and /register_worker|/register (admits a new worker
@@ -208,7 +212,11 @@ TRAINING_AUTH_TOKEN = os.environ.get("TRON_TRAINING_AUTH_TOKEN") or None
 # a deployment may want one without the other, e.g. a trusted-internal
 # training pool that still wants to lock down who can submit ad-hoc
 # @tron.remote jobs.
-API_AUTH_TOKEN = os.environ.get("TRON_API_AUTH_TOKEN") or None
+
+
+def _api_auth_token():
+    """Read live, not captured at import — see _active_tenant_keys."""
+    return os.environ.get("TRON_API_AUTH_TOKEN") or None
 
 # Multi-tenant identity: TRON_TENANTS ("key1:acme,key2:other_co") lets
 # several real customers share one TRON deployment while keeping their
@@ -258,10 +266,32 @@ def _read_json(path: Path) -> dict:
     return {}
 
 
-ENV_TENANT_KEYS: dict = _env_tenant_keys()
-TENANT_KEYS: dict = {**ENV_TENANT_KEYS, **_read_json(_TENANTS_FILE)}
+# Tenants created at runtime through POST /admin/tenants, plus whatever
+# a previous process persisted. TRON_TENANTS is deliberately NOT folded
+# in here: it is re-read from the environment on every request by
+# _active_tenant_keys below. Capturing it at import was what made
+# importlib.reload the test suite's isolation mechanism, and therefore
+# made the suite order-dependent -- a token still in os.environ when a
+# later test reloaded this module silently put that test's server behind
+# auth. See writeup/product-readiness-audit.md.
+TENANT_KEYS: dict = _read_json(_TENANTS_FILE)
 # Display name and creation time per tenant_id, for the admin console.
 TENANT_META: dict = _read_json(_TENANT_META_FILE)
+
+
+def _active_tenant_keys() -> dict:
+    """Every key that can authenticate right now: the TRON_TENANTS
+    environment seed, read live, plus the tenants created at runtime.
+
+    Read live on purpose. These used to be captured into a module-level
+    dict at import, which meant the only way to change them in a test was
+    to reload the module -- so the test suite's isolation depended on
+    import order, and a TRON_* token still set in os.environ when a later
+    test reloaded this module silently put that test's server behind auth.
+    Three tests failed that way in a full run and passed in isolation.
+    Runtime-provisioned keys win over an env key of the same name, which
+    is the only case where the two can collide."""
+    return {**_env_tenant_keys(), **TENANT_KEYS}
 
 
 def _persist_tenant_keys() -> None:
@@ -270,7 +300,8 @@ def _persist_tenant_keys() -> None:
     start; writing them here too used to mean a key removed from
     TRON_TENANTS (to revoke it) silently came back from this file."""
     _TENANTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    runtime = {k: v for k, v in TENANT_KEYS.items() if k not in ENV_TENANT_KEYS}
+    env_keys = _env_tenant_keys()
+    runtime = {k: v for k, v in TENANT_KEYS.items() if k not in env_keys}
     _TENANTS_FILE.write_text(json.dumps(runtime))
     _TENANT_META_FILE.write_text(json.dumps(TENANT_META))
 
@@ -308,7 +339,9 @@ def _check_tron_auth_header(request: Request, token: str) -> None:
         raise HTTPException(status_code=401, detail="missing or invalid X-TRON-AUTH token")
 
 
-ADMIN_TOKEN = os.environ.get("TRON_ADMIN_TOKEN") or None
+def _admin_token():
+    """Read live, not captured at import — see _active_tenant_keys."""
+    return os.environ.get("TRON_ADMIN_TOKEN") or None
 
 
 def _require_admin_auth(request: Request) -> None:
@@ -321,18 +354,20 @@ def _require_admin_auth(request: Request) -> None:
     one refuses outright until TRON_ADMIN_TOKEN is actually set, rather
     than silently matching the open-by-default pattern used everywhere
     else here."""
-    if not ADMIN_TOKEN:
+    admin_token = _admin_token()
+    if not admin_token:
         raise HTTPException(status_code=503, detail="TRON_ADMIN_TOKEN is not configured on this server")
-    _check_tron_auth_header(request, ADMIN_TOKEN)
+    _check_tron_auth_header(request, admin_token)
 
 
 def _require_training_auth(request: Request) -> None:
     """FastAPI dependency guarding every /training/session* and
     /training/outcomes route. No-op (open) when TRON_TRAINING_AUTH_TOKEN
     isn't set — the local-dev/test default."""
-    if not TRAINING_AUTH_TOKEN:
+    training_token = _training_auth_token()
+    if not training_token:
         return
-    _check_tron_auth_header(request, TRAINING_AUTH_TOKEN)
+    _check_tron_auth_header(request, training_token)
 
 
 def _require_api_auth(request: Request) -> None:
@@ -343,16 +378,18 @@ def _require_api_auth(request: Request) -> None:
     set, any key not in it is rejected outright, even if it happens to
     equal TRON_API_AUTH_TOKEN — see TENANT_KEYS above for why the two
     forms don't mix."""
-    if TENANT_KEYS:
+    tenant_keys = _active_tenant_keys()
+    if tenant_keys:
         _refuse_if_plain_http(request)
         supplied = request.headers.get("X-TRON-AUTH")
-        if not supplied or supplied not in TENANT_KEYS:
+        if not supplied or supplied not in tenant_keys:
             raise HTTPException(status_code=401, detail="missing or invalid X-TRON-AUTH token")
         return
-    if API_AUTH_TOKEN:
-        _check_tron_auth_header(request, API_AUTH_TOKEN)
+    api_token = _api_auth_token()
+    if api_token:
+        _check_tron_auth_header(request, api_token)
         return
-    if ADMIN_TOKEN:
+    if _admin_token():
         # A server someone is administering (TRON_ADMIN_TOKEN set) with no
         # tenants left -- none created yet, or the last pilot revoked --
         # must stay closed. Falling through to the open dev default here
@@ -370,9 +407,10 @@ def _resolve_tenant(request: Request) -> str:
     single-tenant case — the matching/lookup code below never has to
     special-case "no tenant configured" separately from "exactly one
     tenant" configured."""
-    if not TENANT_KEYS:
+    tenant_keys = _active_tenant_keys()
+    if not tenant_keys:
         return DEFAULT_TENANT_ID
-    return TENANT_KEYS.get(request.headers.get("X-TRON-AUTH"), DEFAULT_TENANT_ID)
+    return tenant_keys.get(request.headers.get("X-TRON-AUTH"), DEFAULT_TENANT_ID)
 
 
 def _require_worker_auth(worker_name: str, request: Request) -> None:
@@ -565,7 +603,7 @@ def admin_overview(request: Request):
     """Every tenant at a glance, for the operator console: their machines,
     jobs and last activity. Never includes any tenant's key."""
     now = time.time()
-    env_ids = set(ENV_TENANT_KEYS.values())
+    env_ids = set(_env_tenant_keys().values())
     with lock:
         tenant_ids = sorted(set(TENANT_KEYS.values()))
         out = []
@@ -610,14 +648,25 @@ def admin_overview(request: Request):
 
 @app.post("/admin/tenants/{tenant_id}/revoke", dependencies=[Depends(_require_admin_auth)])
 def revoke_tenant(tenant_id: str):
-    """End a pilot: its key stops working at once, its machines are dropped
-    from the pool, and anything it still had queued is cancelled."""
+    """End a pilot: its machines are dropped from the pool and anything it
+    still had queued is cancelled.
+
+    A runtime-provisioned key stops working at once. A key that comes from
+    TRON_TENANTS does not — that variable is the deployment's own
+    configuration, read live on every request, so this endpoint cannot
+    retract it. The response says so rather than implying a revocation it
+    didn't perform."""
     with lock:
-        keys = [k for k, v in TENANT_KEYS.items() if v == tenant_id]
+        # Every key that can authenticate as this tenant right now, env
+        # seed included — TENANT_KEYS alone holds only the
+        # runtime-provisioned ones since TRON_TENANTS became a live read
+        # (see _active_tenant_keys), and revoking a pilot has to stop its
+        # key working whichever way it was configured.
+        keys = [k for k, v in _active_tenant_keys().items() if v == tenant_id]
         if not keys:
             raise HTTPException(status_code=404, detail=f"no tenant {tenant_id!r}")
         for k in keys:
-            del TENANT_KEYS[k]
+            TENANT_KEYS.pop(k, None)
         dropped = [n for n, w in workers.items() if w.get("tenant_id") == tenant_id]
         for n in dropped:
             del workers[n]
@@ -630,10 +679,12 @@ def revoke_tenant(tenant_id: str):
         TENANT_META.pop(tenant_id, None)
         _persist_tenant_keys()
     body = {"tenant_id": tenant_id, "workers_removed": len(dropped), "jobs_cancelled": len(cancelled)}
-    if any(k in ENV_TENANT_KEYS for k in keys):
+    if any(k in _env_tenant_keys() for k in keys):
         body["warning"] = (
-            "This tenant is also listed in TRON_TENANTS, so it will come back on the next "
-            "restart unless you remove it there too."
+            "This tenant's key comes from TRON_TENANTS, which is read live from the "
+            "environment on every request — so the key KEEPS WORKING until you remove it "
+            "there and restart. Its workers and queued jobs have been cleared, but it can "
+            "register and submit again immediately."
         )
     return body
 

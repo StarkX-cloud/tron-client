@@ -18,6 +18,8 @@ customer's first integration goes through:
 
 from __future__ import annotations
 
+import os
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -37,14 +39,27 @@ def _fake_post_response(job_id="fake-job-id"):
 
 
 @pytest.fixture(autouse=True)
-def no_leaked_token(monkeypatch):
-    """Every test here starts with no key configured, and — importantly —
-    leaves none behind. tron.set_auth_token writes os.environ directly,
-    and a token leaking out of this file would put every later
-    queue_server test behind auth."""
+def no_token_configured(monkeypatch):
+    """Every test here starts with no key configured."""
     monkeypatch.delenv("TRON_API_AUTH_TOKEN", raising=False)
-    yield
-    monkeypatch.delenv("TRON_API_AUTH_TOKEN", raising=False)
+
+
+@contextmanager
+def auth_token_set(token):
+    """Set the key the way the SDK really does — tron.set_auth_token
+    writes os.environ directly, by design, so every client path reads it
+    through one route — and clear it on the way out.
+
+    try/finally in the test body, not a fixture: fixture teardown order
+    between a module's autouse fixture and conftest's leak guard is not
+    something to rely on, and a token escaping this file would put every
+    later queue_server test behind auth it never configured. That is
+    exactly the order-dependence tests/conftest.py now guards against."""
+    try:
+        tron.set_auth_token(token)
+        yield
+    finally:
+        os.environ.pop("TRON_API_AUTH_TOKEN", None)
 
 
 # ------------------------------------------------- @remote's default target
@@ -88,16 +103,20 @@ def test_local_first_is_still_available_when_asked_for_explicitly():
 
 def test_auth_headers_is_empty_without_a_key_and_set_with_one():
     assert auth_headers() == {}
-    tron.set_auth_token("tenant-key-123")
-    assert auth_headers() == {"X-TRON-AUTH": "tenant-key-123"}
+    with auth_token_set("tenant-key-123"):
+        assert auth_headers() == {"X-TRON-AUTH": "tenant-key-123"}
+    assert auth_headers() == {}
+
+
+def test_set_auth_token_is_exported():
+    assert "set_auth_token" in tron.__all__
 
 
 def test_client_submit_sends_the_auth_header():
     """This path sent no header at all, which made @task unusable against
     any secured deployment."""
-    tron.set_auth_token("tenant-key-123")
-
-    with patch("tron.client.get_config") as mock_get_config, \
+    with auth_token_set("tenant-key-123"), \
+         patch("tron.client.get_config") as mock_get_config, \
          patch("tron.client.requests.post") as mock_post:
         mock_get_config.return_value.url = "http://fake-master:9000"
         mock_post.return_value = _fake_post_response()
@@ -109,9 +128,8 @@ def test_client_submit_sends_the_auth_header():
 
 
 def test_client_status_sends_the_auth_header():
-    tron.set_auth_token("tenant-key-123")
-
-    with patch("tron.client.get_config") as mock_get_config, \
+    with auth_token_set("tenant-key-123"), \
+         patch("tron.client.get_config") as mock_get_config, \
          patch("tron.client.requests.get") as mock_get:
         mock_get_config.return_value.url = "http://fake-master:9000"
         mock_get.return_value = MagicMock(json=MagicMock(return_value={"status": "queued"}))

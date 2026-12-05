@@ -4,6 +4,14 @@
 **Scope:** Whole repository at `main` (`d5d4c8d` at audit start) + uncommitted
 working tree. No code changed. **The tree moved while this audit ran — see the
 addendum at the end for what changed and what it does and does not close.**
+
+> **Status, 2026-12-05: all four blockers in section A are now fixed, along
+> with the SDK defects and the order-dependent suite.** The findings below
+> are left exactly as written, because they are the evidence and because a
+> fix is only checkable against the original claim. See ROADMAP.md's
+> 2026-12-05 entry for what each fix was, and section H for what is still
+> open — the cost model above all, which does not exist and is the real
+> distance between this and the vision.
 **Method:** read every module in the served path, ran the full test suite twice,
 probed the live FastAPI app for auth coverage, and ran a real master + two real
 workers and traced real jobs through them. Every number below came from a

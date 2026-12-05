@@ -81,7 +81,13 @@ def trace(task: str, store: JsonlStore | None = None):
     """
     store = store if store is not None else default_store()
     handle = _TraceHandle(task)
-    start = time.monotonic()
+    # perf_counter, not monotonic: on Windows time.monotonic() is backed
+    # by GetTickCount64, whose resolution is ~15.6ms, so a call that
+    # genuinely took 10ms could be recorded as 0.0s latency -- which is
+    # what made tests/test_costtrace_tracer.py's latency assertion a flake
+    # there. perf_counter is the right clock for a short interval on every
+    # platform, and nothing else about the measurement changes.
+    start = time.perf_counter()
     error: str | None = None
     try:
         yield handle
@@ -89,7 +95,7 @@ def trace(task: str, store: JsonlStore | None = None):
         error = f"{type(exc).__name__}: {exc}"
         raise
     finally:
-        elapsed = time.monotonic() - start
+        elapsed = time.perf_counter() - start
         success = handle._success if handle._success is not None else (error is None)
         model = handle.model or "unknown"
         cost = pricing.cost_usd(model, handle.input_tokens, handle.output_tokens)
