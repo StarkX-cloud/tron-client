@@ -15,3 +15,6 @@ tron_*.db
 .tron_spine/
 .tron_spine*/
 .tron_efficiency_results/
+
+# scratch dir for scripts/verify_pilot_blockers.py
+.tron_verify/

@@ -529,17 +529,27 @@ def _request_shutdown(signum, _frame):
     """SIGTERM is how a service manager stops this process — systemd sends
     it on `stop` and on reboot. Without handling it the worker died
     without deregistering, so an orderly shutdown looked identical to a
-    crash from the master's side."""
+    crash from the master's side.
+
+    SIGBREAK is the Windows equivalent (CTRL_BREAK_EVENT, what a parent
+    process or service wrapper sends there). CPython only installs a
+    handler for SIGINT by default, so without this a CTRL_BREAK killed
+    the process outright and the deregister never ran — which is exactly
+    what a live check of the shutdown path on Windows turned up."""
     global _shutdown_requested
     _shutdown_requested = True
 
 
 def main():
     global _registration_rejected, _last_reregister_attempt
-    try:
-        signal.signal(signal.SIGTERM, _request_shutdown)
-    except (ValueError, AttributeError, OSError):
-        pass  # not the main thread, or a platform without SIGTERM
+    for _signal_name in ("SIGTERM", "SIGBREAK"):
+        _sig = getattr(signal, _signal_name, None)
+        if _sig is None:
+            continue  # SIGBREAK is Windows-only; SIGTERM is everywhere else
+        try:
+            signal.signal(_sig, _request_shutdown)
+        except (ValueError, OSError):
+            pass  # not the main thread, or the platform won't allow it
     auth_token = load_auth_token()
     if not auth_token:
         auth_token = register_worker()
