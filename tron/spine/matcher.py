@@ -110,6 +110,45 @@ def memory_fits(job: dict, worker_name: str, worker: dict, topology: TopologyMap
     return True
 
 
+def infeasibility_reason(job: dict, worker_name: str, worker: dict, topology: TopologyMap) -> str | None:
+    """Why this job cannot run on this worker, in words, or None if it can.
+
+    The hard gates in `score_pair` return INFEASIBLE_SCORE, and
+    `match_jobs_to_workers` then simply omits the pair — correct for
+    scheduling, and invisible to everyone outside this module. A real
+    consequence of that silence (see
+    writeup/product-readiness-audit.md): a job declaring more memory than
+    any worker had capacity for sat in the queue indefinitely next to idle
+    workers, with no error, no timeout and no event to explain it. The
+    scheduler was behaving correctly and the operator had nothing to look
+    at.
+
+    This states the same decision the gates make, so queue_server.py can
+    attach it to the job and emit it onto the spine. Kept beside the gates
+    deliberately, rather than reconstructed by the caller, so the
+    explanation cannot drift from the rule that actually rejected the pair.
+    """
+    if job.get("gpu") and not worker.get("gpu"):
+        return "job requires a GPU; this worker has none"
+
+    required_gb = float(job.get("required_memory_gb", 0) or 0)
+    if required_gb > 0:
+        total_capacity_gb = worker.get("memory_gb")
+        if total_capacity_gb is not None and float(total_capacity_gb) < required_gb:
+            return (
+                f"job needs {required_gb:g}GB; this worker's total capacity is "
+                f"{float(total_capacity_gb):g}GB"
+            )
+        free_gb = topology.memory(worker_name)
+        if free_gb is not None and free_gb < required_gb:
+            return (
+                f"job needs {required_gb:g}GB; this worker reports only "
+                f"{free_gb:.2f}GB free right now"
+            )
+
+    return None
+
+
 def _transfer_penalty(job: dict, worker_name: str, topology: TopologyMap, master_node: str) -> float:
     """Estimated cost, in score points, of shipping this job's inputs to
     `worker_name` over the master->worker link. Zero — no effect on the

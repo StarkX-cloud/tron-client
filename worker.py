@@ -78,12 +78,31 @@ gpu_cluster = None
 
 
 def detect_gpu():
-    """Detect GPU hardware via nvidia-smi and register in vGPU cluster if available."""
+    """Detect GPU hardware via nvidia-smi and register in vGPU cluster if available.
+
+    Returns `vram_gb = None` and `cuda_cores = None` when there is no GPU,
+    rather than the `1` and `1024` this used to invent. Those two numbers
+    were not harmless placeholders: `register_worker` reported `vram_gb`
+    as the worker's *total memory capacity*, so every CPU-only worker told
+    the master it had 1GB regardless of the machine — and
+    tron/spine/matcher.py's `memory_fits` is a hard feasibility gate, so
+    any job declaring `required_memory_gb > 1` was permanently
+    unschedulable on every CPU worker in the pool. It didn't fail; it sat
+    in the queue forever next to idle workers, silently (reproduced in
+    writeup/product-readiness-audit.md). `@tron.remote(memory_gb=...)`
+    forwards that field, so the most natural thing a developer could
+    write produced a job that never ran and never errored.
+
+    `cuda_cores = 1024` was the same class of fiction, just cosmetic
+    rather than load-bearing: a machine with no CUDA at all reported a
+    plausible-looking core count to /workers and the Grid.
+    """
     gpu_available = False
     gpu_name = None
-    vram_gb = 1
-    cuda_cores = 1024
-    
+    vram_gb = None
+    cuda_cores = None
+
+
     try:
         output = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
@@ -95,7 +114,14 @@ def detect_gpu():
             gpu_name = first[0].strip()
             vram_gb = max(1, int(float(first[1].split()[0]) / 1024)) if len(first) > 1 else 1
             gpu_available = True
-            cuda_cores = 4096  # Typical NVIDIA GPU core count
+            # Not a measurement: nvidia-smi doesn't report a core count, so
+            # this is a typical-NVIDIA placeholder. Nothing in placement
+            # reads it (tron/spine/matcher.py scores on priority, measured
+            # latency, measured bandwidth and the memory gate) — it only
+            # reaches /workers and the Grid as a display field. Left as a
+            # number because tron/gpu/cluster.py sums it, but it should not
+            # be treated as this GPU's real core count.
+            cuda_cores = 4096
             
             # Register in vGPU cluster if available
             if HAS_VGPU:
@@ -155,6 +181,31 @@ def measure_free_memory_gb(gpu_available: bool) -> float | None:
         return None
 
 
+def measure_total_memory_gb(gpu_available: bool, vram_gb) -> float | None:
+    """This worker's real *total* memory capacity — the static number the
+    master stores at registration and `memory_fits` checks a job's
+    `required_memory_gb` against. GPU VRAM for a GPU worker (that is the
+    memory a GPU job actually has to fit in, and it matches what
+    `measure_free_memory_gb` reports as free), real total system RAM via
+    psutil otherwise.
+
+    The companion to `measure_free_memory_gb`, and the fix for the same
+    class of bug `detect_gpu`'s docstring describes: registration used to
+    report `vram_gb` as capacity unconditionally, which on a CPU-only
+    machine was the hard-coded `1`. Returns None when nothing could be
+    measured (no GPU and no psutil), which the master treats as "not
+    reported" rather than as a capacity of zero — the same "zero/None
+    unless known" rule the latency and bandwidth signals follow.
+    """
+    if gpu_available and vram_gb:
+        return float(vram_gb)
+    try:
+        import psutil
+        return psutil.virtual_memory().total / 1_000_000_000.0
+    except Exception:
+        return None
+
+
 def load_auth_token():
     if AUTH_TOKEN_FILE.exists():
         try:
@@ -177,17 +228,27 @@ def save_auth_token(token):
 
 def register_worker():
     gpu_available, gpu_name, vram_gb, cuda_cores = detect_gpu()
+    # The capacity the master stores and `memory_fits` gates jobs on — a
+    # real measurement now, not `vram_gb` reported unconditionally (which
+    # on a CPU-only machine was the hard-coded 1 that made every
+    # memory-declaring job permanently unschedulable; see detect_gpu's
+    # docstring and measure_total_memory_gb).
+    total_memory_gb = measure_total_memory_gb(gpu_available, vram_gb)
     payload = {
         "name": WORKER_NAME,
         "capabilities": {
             "gpu": gpu_available,
-            "memory_gb": vram_gb,
+            "memory_gb": total_memory_gb,
             "cuda_cores": cuda_cores,
             "location": LOCATION,
         },
+        "memory_gb": total_memory_gb,
         "gpu_name": gpu_name,
         "vram_gb": vram_gb,
         "cuda_cores": cuda_cores,
+        # Not a measurement — the real figure is probed per-heartbeat (see
+        # bandwidth_probe) and recorded in tron/spine/topology.py; this
+        # field is vestigial and placement never reads it.
         "network_bandwidth_gbps": 1.0,
         "location": LOCATION,
         "metadata": {"bootstrap": "tron-node", "runtime": "python"},

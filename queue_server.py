@@ -61,7 +61,15 @@ from tron_runtime.global_brain import GlobalDecisionBrain
 # =========================
 # EXECUTION SPINE (Phase 1 + Phase 2)
 # =========================
-from tron.spine import EventLog, ArtifactStore, Task, content_hash, TopologyMap, match_jobs_to_workers
+from tron.spine import (
+    ArtifactStore,
+    EventLog,
+    Task,
+    TopologyMap,
+    content_hash,
+    infeasibility_reason,
+    match_jobs_to_workers,
+)
 
 # Phase 3 -> Phase 1 wiring: lets /training/run_demo record a real
 # training run into this server's own spine log, so /grid/ can render it.
@@ -641,6 +649,23 @@ def list_tenants():
 # WORKERS
 # =========================
 
+def _reported_capability(worker: dict, field: str):
+    """A capability the registering worker actually reported, or None.
+
+    Checks the top-level field first, then the nested `capabilities` dict
+    (both shapes are in use across worker.py and
+    tron/gpu/worker.py), and returns None when neither carries a usable
+    value — never a made-up default. `or`-chaining was wrong here for a
+    second reason beyond the invented fallback: a genuine 0 is falsy, so
+    a worker honestly reporting "no memory free to offer" would have been
+    overwritten by the default too.
+    """
+    for candidate in (worker.get(field), (worker.get("capabilities") or {}).get(field)):
+        if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+            return candidate
+    return None
+
+
 @app.post("/register_worker", dependencies=[Depends(_require_api_auth)])
 def register_worker(worker: dict, tenant_id: str = Depends(_resolve_tenant)):
 
@@ -662,8 +687,18 @@ def register_worker(worker: dict, tenant_id: str = Depends(_resolve_tenant)):
             "tenant_id": tenant_id,
             "gpu": worker.get("gpu") or worker.get("capabilities", {}).get("gpu", False),
             "gpu_name": worker.get("gpu_name"),
-            "memory_gb": worker.get("memory_gb") or worker.get("capabilities", {}).get("memory_gb", 4),
-            "cuda_cores": worker.get("cuda_cores") or worker.get("capabilities", {}).get("cuda_cores", 1024),
+            # None, not an invented default, when the worker didn't report
+            # a capacity. These used to fall back to 4GB and 1024 CUDA
+            # cores, which tron/spine/matcher.py's memory_fits then
+            # enforced as if it were a real measurement — a job needing
+            # 8GB was rejected on a machine that had never said how much
+            # memory it has. memory_fits already skips the capacity check
+            # when it is None ("don't gate on what hasn't been measured",
+            # the same rule latency and bandwidth follow), so unknown now
+            # reads as unknown. worker.py measures this for real (see its
+            # measure_total_memory_gb).
+            "memory_gb": _reported_capability(worker, "memory_gb"),
+            "cuda_cores": _reported_capability(worker, "cuda_cores"),
             "location": worker.get("location", "unknown"),
             "load": 0,
             "status": "idle",
@@ -1610,7 +1645,44 @@ def _run_match_cycle():
                 continue
             job_queue.pop(index)
             pending_assignment[worker_name] = job
+            job.pop("unschedulable_reason", None)
+            if job_id in job_store:
+                job_store[job_id].pop("unschedulable_reason", None)
             load_shaper.reserve(worker_name, job_id, job.get("transfer_bytes", 0))
+
+        # Explain anything the hard gates rejected everywhere. A job that
+        # no worker can run used to sit in the queue indefinitely beside
+        # idle workers with nothing — no error, no event, no field —
+        # saying why; see tron/spine/matcher.py's infeasibility_reason.
+        # Collected under the lock, emitted outside it (emit() takes the
+        # same lock).
+        newly_unschedulable = []
+        for job in job_queue:
+            tenant_workers = workers_by_tenant.get(job.get("tenant_id", DEFAULT_TENANT_ID)) or {}
+            if not tenant_workers:
+                continue
+            reasons = {
+                name: infeasibility_reason(job, name, w, topology)
+                for name, w in tenant_workers.items()
+            }
+            if not all(reasons.values()):
+                # At least one idle worker could take it — it's merely
+                # waiting its turn (or held by the load shaper), which is
+                # not the same thing as unrunnable.
+                job.pop("unschedulable_reason", None)
+                if job["id"] in job_store:
+                    job_store[job["id"]].pop("unschedulable_reason", None)
+                continue
+            summary = "; ".join(f"{name}: {reason}" for name, reason in sorted(reasons.items()))
+            if job.get("unschedulable_reason") == summary:
+                continue  # already reported this exact state; don't re-emit every cycle
+            job["unschedulable_reason"] = summary
+            if job["id"] in job_store:
+                job_store[job["id"]]["unschedulable_reason"] = summary
+            newly_unschedulable.append((job["id"], summary, len(tenant_workers)))
+
+    for job_id, summary, worker_count in newly_unschedulable:
+        emit(job_id, "unschedulable", {"reason": summary, "idle_workers_considered": worker_count})
 
 
 def _match_loop():
