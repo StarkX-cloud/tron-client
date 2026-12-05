@@ -1678,6 +1678,29 @@ technical design behind each phase.
     timed with `time.monotonic()`, which on Windows resolves to ~15.6ms,
     so a real 10ms call could record 0.0s latency; `time.perf_counter()`
     is the right clock for a short interval.
+  - **Verified, not asserted.** Full suite: **479 passed, 5 skipped, 0
+    failed** — and the same 479 in **reverse file order**, which is the
+    point of the new CI job. On top of that,
+    `scripts/verify_pilot_blockers.py` drives a real master process and a
+    real `worker.py` process over real HTTP and checks all four blockers
+    end to end: **17 checks, all passing.** Highlights from that run,
+    against the same machine where every one of these was reproduced
+    failing a day earlier: `/next_job` with no auth → **403**, no payload
+    in the response; a real job still completes (`result=41665416675000`
+    on `verify-w1`); a forged `/complete` on a finished job → **409** and
+    the real result unchanged; a heartbeat with no token → **403**, not a
+    200; the CPU worker registers **`memory_gb=7.87`** and
+    **`cuda_cores=null`** instead of the fabricated 1 and 1024; a job
+    declaring `required_memory_gb=0.4` is scheduled and completes; one
+    declaring 100000GB reports `"verify-w1: job needs 100000GB; this
+    worker's total capacity is 7.8669GB"` on the job and on the spine;
+    and after killing and restarting the master, the finished result and
+    the still-queued job both come back and the worker re-registers
+    itself. Writing that script found one more real gap, now fixed: the
+    worker handled SIGTERM but not SIGBREAK, and CPython installs a
+    handler only for SIGINT, so `CTRL_BREAK_EVENT` — how a parent process
+    stops one on Windows, where the installer is supported — killed it
+    outright and the deregister never ran.
   - **Still open, and named rather than glossed over:** there is no
     sandbox (submitted code runs with the worker process's own
     filesystem and network access — the fork-based timeout and memory cap
