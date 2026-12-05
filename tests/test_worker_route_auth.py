@@ -270,3 +270,52 @@ def test_create_session_and_run_demo_require_auth_once_configured(tmp_path, monk
     assert tc.post("/create_session").status_code == 401
     assert tc.post("/create_session", headers=_tok("key-acme")).status_code == 200
     assert tc.post("/training/run_demo", json={"num_shards": 2, "num_rounds": 1, "local_steps": 1}).status_code == 401
+
+
+# ------------------------------------------------------------- /deregister
+
+
+def test_deregister_removes_the_worker_from_the_pool(client):
+    """`workers` only ever grew — a decommissioned machine stayed in
+    /workers and in the Grid forever, indistinguishable from a broken
+    one."""
+    tc, qs = client
+    token = _register(tc)
+    assert "w1" in tc.get("/workers").json()
+
+    resp = tc.post("/deregister/w1", headers=_tok(token))
+
+    assert resp.status_code == 200
+    assert resp.json()["deregistered"] == "w1"
+    assert "w1" not in tc.get("/workers").json()
+    assert "w1" not in qs.workers
+
+
+def test_deregister_requires_being_that_worker(client):
+    """Evicting someone else's machine from the pool would be a denial of
+    service with extra steps."""
+    tc, _ = client
+    _register(tc, "w1")
+    intruder = _register(tc, "w2")
+
+    assert tc.post("/deregister/w1").status_code == 403
+    assert tc.post("/deregister/w1", headers=_tok(intruder)).status_code == 403
+    assert tc.post("/deregister/nobody").status_code == 404
+    assert "w1" in tc.get("/workers").json()
+
+
+def test_deregister_returns_an_earmarked_job_to_the_queue(client):
+    """A job the match step had reserved for this worker but which it
+    never collected must go back on the queue, not sit in a dict keyed by
+    a name that no longer exists."""
+    tc, qs = client
+    token = _register(tc)
+    job_id = _submit(tc)
+    qs._run_match_cycle()
+    assert qs.pending_assignment["w1"]["id"] == job_id
+    assert qs.job_queue == []
+
+    tc.post("/deregister/w1", headers=_tok(token))
+
+    assert qs.pending_assignment == {}
+    assert [j["id"] for j in qs.job_queue] == [job_id]

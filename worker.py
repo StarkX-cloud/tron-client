@@ -1,6 +1,7 @@
 import hashlib
 import multiprocessing
 import os
+import signal
 import threading
 import time
 import uuid
@@ -412,6 +413,23 @@ def report_complete(auth_token, job_id, result, runtime_seconds):
         print(f"[WORKER] Failed to report completion for {job_id}: {exc}")
 
 
+def deregister(auth_token):
+    """Leave the pool on the way out, so this machine stops appearing in
+    /workers and the Grid as hardware that exists. Best-effort by design:
+    a worker that is being killed hard can't be relied on to do this,
+    which is exactly why the master's watchdog exists — this just means
+    an orderly shutdown doesn't leave a phantom behind."""
+    try:
+        requests.post(
+            f"{TRON_MASTER_URL}/deregister/{WORKER_NAME}",
+            headers={"X-TRON-AUTH": auth_token},
+            timeout=5,
+        )
+        print(f"[WORKER] Deregistered {WORKER_NAME}")
+    except Exception as exc:
+        print(f"[WORKER] Deregistration failed (the master's watchdog will notice): {exc}")
+
+
 def execute_job(job):
     # Every job queue_server.py's /submit accepts carries a real
     # cloudpickle-serialized (func, args, kwargs) in "function" --
@@ -504,8 +522,24 @@ def _heartbeat_while_busy(auth_token, gpu_available, stop_event, interval_second
             pass
 
 
+_shutdown_requested = False
+
+
+def _request_shutdown(signum, _frame):
+    """SIGTERM is how a service manager stops this process — systemd sends
+    it on `stop` and on reboot. Without handling it the worker died
+    without deregistering, so an orderly shutdown looked identical to a
+    crash from the master's side."""
+    global _shutdown_requested
+    _shutdown_requested = True
+
+
 def main():
     global _registration_rejected, _last_reregister_attempt
+    try:
+        signal.signal(signal.SIGTERM, _request_shutdown)
+    except (ValueError, AttributeError, OSError):
+        pass  # not the main thread, or a platform without SIGTERM
     auth_token = load_auth_token()
     if not auth_token:
         auth_token = register_worker()
@@ -569,10 +603,16 @@ def main():
                 time.sleep(1)
         except KeyboardInterrupt:
             print("[WORKER] Shutting down")
+            deregister(auth_token)
             break
         except Exception as exc:
             print(f"[WORKER] Polling error: {exc}")
             time.sleep(2)
+
+        if _shutdown_requested:
+            print("[WORKER] Shutting down (SIGTERM)")
+            deregister(auth_token)
+            break
 
 
 if __name__ == "__main__":

@@ -718,6 +718,41 @@ def register(worker: dict, tenant_id: str = Depends(_resolve_tenant)):
     return register_worker(worker, tenant_id)
 
 
+@app.post("/deregister/{worker_name}")
+def deregister(worker_name: str, request: Request):
+    """Remove a worker from the pool on its way out.
+
+    There was no way to do this: `workers` only ever grew. A machine that
+    was decommissioned, rebuilt or simply stopped stayed in /workers and
+    in the Grid forever — the matcher correctly refused to schedule to it
+    (it filters on heartbeat freshness), but every operator-facing view
+    showed phantom hardware, and there was no way to tell a retired
+    worker from a broken one. Six orphaned worker processes from earlier
+    sessions turned up on the audit machine, which is the same gap from
+    the other side.
+
+    Authenticated as the worker itself, same as /heartbeat and /next_job:
+    being able to evict someone else's machine from the pool would be a
+    denial-of-service with extra steps.
+
+    Any job this worker was holding is left to the watchdog rather than
+    requeued here. The watchdog already does exactly this for a worker
+    that goes silent, reading the spine log for tasks it never finished;
+    duplicating that logic in a second place is how the two would come to
+    disagree.
+    """
+    _require_worker_auth(worker_name, request)
+    with lock:
+        workers.pop(worker_name, None)
+        # Hand back anything the match step had earmarked for this worker
+        # but which it never collected, so it isn't stranded in a dict
+        # keyed by a name that no longer exists.
+        orphaned = pending_assignment.pop(worker_name, None)
+        if orphaned is not None:
+            job_queue.append(orphaned)
+    return {"ok": True, "deregistered": worker_name}
+
+
 @app.post("/heartbeat/{worker_name}")
 def heartbeat(worker_name: str, request: Request, payload: dict = None):
     """Worker heartbeat with optional auth validation.
