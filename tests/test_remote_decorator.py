@@ -160,7 +160,9 @@ def test_local_hardware_can_satisfy_memory_hint_within_cpu_capacity():
 def test_remote_decorator_skips_local_when_gpu_required_but_absent():
     # The actual regression this closes: before this fix, this would have
     # just run `doubles` locally anyway and silently ignored gpu=True.
-    @remote(gpu=True)
+    # (It is also covered by local_first defaulting to False now, but the
+    # hint-gating logic has to hold for a caller who opts back in.)
+    @remote(local_first=True, gpu=True)
     def doubles(x):
         return x * 2
 
@@ -178,7 +180,11 @@ def test_remote_decorator_skips_local_when_gpu_required_but_absent():
 
 
 def test_remote_decorator_still_runs_locally_when_hints_are_satisfiable():
-    @remote(gpu=False, memory_gb=1)
+    # local_first is opt-in now (it used to be the default, which meant
+    # the flagship decorator didn't use TRON at all unless the function
+    # crashed locally — see remote()'s docstring). Declared explicitly
+    # here because that is exactly what this test is about.
+    @remote(local_first=True, gpu=False, memory_gb=1)
     def doubles(x):
         return x * 2
 

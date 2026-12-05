@@ -13,9 +13,14 @@ from .magic_future import MagicFuture
 def _api_auth_headers() -> dict:
     """X-TRON-AUTH header for TRON_API_AUTH_TOKEN, the access control on
     queue_server.py's /submit (see that file) -- empty dict (no header)
-    when unset, matching that endpoint's own open-by-default contract."""
-    token = os.environ.get("TRON_API_AUTH_TOKEN")
-    return {"X-TRON-AUTH": token} if token else {}
+    when unset, matching that endpoint's own open-by-default contract.
+
+    Thin alias for tron.config.auth_headers, which is now the single
+    definition shared by every client path that talks to the master --
+    tron/client.py had its own (missing) idea of this, which is how the
+    legacy @task decorator ended up unable to authenticate at all."""
+    from .config import auth_headers
+    return auth_headers()
 
 
 def _local_hardware_can_satisfy(requires_gpu: bool, required_memory_gb) -> tuple[bool, str | None]:
@@ -58,7 +63,7 @@ def _local_hardware_can_satisfy(requires_gpu: bool, required_memory_gb) -> tuple
     return True, None
 
 
-def remote(fn=None, local_first: bool = True, **default_resources):
+def remote(fn=None, local_first: bool = False, **default_resources):
     """
     @remote decorator - Make any function distributed with zero changes.
 
@@ -72,8 +77,24 @@ def remote(fn=None, local_first: bool = True, **default_resources):
         result = await my_func(5)  # Async support
 
     Args:
-        local_first: Try local execution first, fallback to remote
+        local_first: run the function in *this* process first and only
+            submit to TRON if it raises. Defaults to False — see below.
         **default_resources: GPU, memory hints (gpu=True, memory_gb=8)
+
+    `local_first` used to default to True, which meant the decorator this
+    project leads with did not use TRON unless the function happened to
+    fail locally. A product audit (writeup/product-readiness-audit.md)
+    named it as the flagship path bypassing the entire orchestration
+    layer, and a real pilot-integration run hit the same thing from the
+    other end: the documented snippet ran locally and never touched the
+    pool, so the first thing a new user saw was TRON appearing to work
+    while doing nothing. A decorator whose whole purpose is placement
+    should place by default.
+
+    Pass `local_first=True` explicitly to get the old behavior — it is a
+    genuinely useful development mode (iterate without a server, fall
+    back to the pool when the machine can't cope), just the wrong default
+    for a system whose value is deciding *where* work runs.
     """
 
     def decorator(func):
