@@ -1,0 +1,749 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TRON Setup</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="A 2-minute walkthrough of how a company joins a TRON pilot: we create your key, you connect your machines and add one line to your code.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="TRON Setup: from key to running jobs">
+<meta property="og:description" content="A 2-minute walkthrough of how a company joins a TRON pilot: we create your key, you connect your machines and add one line to your code.">
+<meta property="og:url" content="https://starkx-cloud.github.io/tron-client/setup/">
+<meta property="og:image" content="https://starkx-cloud.github.io/tron-client/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="627">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* One stage that plays the setup as 7 short scenes (console, message,
+   terminal, editor, run, Grid, console again), then the same steps as a
+   plain manual underneath. Single dark theme on purpose: matches the
+   playground. */
+:root{
+  --ink:#090d1a; --panel:#0f1629; --panel-2:#151d36; --line:#24304f; --term:#070b16;
+  --text:#e9edf8; --dim:#8a95b6; --tron:#7c9dff; --good:#3fe0a0; --bad:#ff5b6e; --warn:#ffb54a;
+  --f-display:'Sora','Inter',system-ui,sans-serif;
+  --f-body:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --f-mono:'JetBrains Mono',ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{background:var(--ink);color:var(--text)}
+body{margin:0;font-family:var(--f-body);
+  padding-left:max(16px, env(safe-area-inset-left,0px));
+  padding-right:max(16px, env(safe-area-inset-right,0px))}
+.wrap{max-width:1080px;margin:0 auto;padding-block:20px 48px;display:flex;flex-direction:column;gap:14px}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:2px solid var(--tron);outline-offset:2px}
+[hidden]{display:none!important}
+code,pre{font-family:var(--f-mono)}
+
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{font-family:var(--f-display);font-weight:700;font-size:1.25rem;letter-spacing:.14em}
+.brand i{font-style:normal;color:var(--tron)}
+.brand span{font-weight:500;letter-spacing:.02em;color:var(--dim);font-size:.95rem;margin-left:8px}
+.ghost{background:none;border:1px solid var(--line);border-radius:999px;padding:8px 14px;color:var(--dim);font-size:.85rem;text-decoration:none}
+.ghost:hover{color:var(--text)}
+
+/* ---------- stage ---------- */
+.stage{position:relative;border-radius:18px;border:1px solid var(--line);overflow:hidden;aspect-ratio:16/9;min-height:400px;max-width:100%;
+  background:radial-gradient(120% 90% at 30% 20%, #111a35 0%, var(--ink) 70%)}
+.scene{position:absolute;inset:0;padding:22px;display:flex;gap:14px;align-items:center;justify-content:center;
+  opacity:0;transform:translateY(10px);transition:opacity .45s ease, transform .45s ease;pointer-events:none}
+.scene.on{opacity:1;transform:none;pointer-events:auto}
+.win{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column;
+  box-shadow:0 20px 60px rgba(0,0,0,.45);min-width:0}
+.bar{display:flex;align-items:center;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--panel-2);font-size:.72rem;color:var(--dim);flex:none}
+.bar i{width:9px;height:9px;border-radius:50%;background:#2b3657}
+.bar span{margin-left:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.body{padding:16px;display:flex;flex-direction:column;gap:12px;flex:1;min-height:0}
+.fade{opacity:0;transform:translateY(8px);transition:opacity .35s ease, transform .35s ease}
+.fade.in{opacity:1;transform:none}
+
+/* console mock */
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tile{background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:0}
+.tile b{display:block;font-family:var(--f-display);font-size:1.25rem;font-variant-numeric:tabular-nums}
+.tile span{font-size:.68rem;color:var(--dim)}
+.card{background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px}
+.card .h{font-family:var(--f-display);font-weight:600;font-size:.9rem}
+.frow{display:flex;gap:8px;flex-wrap:wrap}
+.inp{flex:1 1 140px;min-width:0;background:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:.82rem;min-height:36px;white-space:nowrap;overflow:hidden}
+.inp.sm{flex:0 1 120px}
+.inp .ph{color:#4d587a}
+.inp.focus{border-color:var(--tron)}
+.caret{display:inline-block;width:2px;height:1em;background:var(--tron);vertical-align:-2px;margin-left:1px;animation:blink 1s step-end infinite}
+@keyframes blink{50%{opacity:0}}
+.btn{background:var(--tron);color:#0a0f22;border:0;border-radius:8px;padding:8px 14px;font-weight:600;font-size:.82rem;white-space:nowrap}
+.btn.press{transform:scale(.95)}
+.btn.done{background:var(--good)}
+.created{border-color:var(--good)}
+.keyline{font-size:.8rem;color:var(--dim);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.keyline code{color:var(--good);background:var(--ink);padding:3px 8px;border-radius:6px;font-size:.8rem}
+.tap.ready{animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(124,157,255,.55)}50%{box-shadow:0 0 0 7px rgba(124,157,255,0)}}
+
+/* message mock */
+.msg{width:min(520px,100%);align-self:center}
+.mhead{display:flex;gap:10px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line)}
+.av{width:32px;height:32px;border-radius:50%;background:var(--tron);color:#0a0f22;display:grid;place-items:center;font-family:var(--f-display);font-weight:700;flex:none}
+.mhead b{display:block;font-size:.88rem}.mhead small{color:var(--dim);font-size:.74rem}
+.mbody{padding:14px;display:flex;flex-direction:column;gap:10px;font-size:.86rem}
+.mbody p{margin:0}
+.hl{color:var(--good);background:var(--ink);padding:2px 7px;border-radius:6px;font-size:.8rem}
+.mstep{display:flex;gap:10px;align-items:flex-start;background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.mstep .n{width:22px;height:22px;border-radius:50%;border:1px solid var(--tron);color:var(--tron);display:grid;place-items:center;font-size:.74rem;flex:none}
+.mstep b{display:block;font-weight:500;font-size:.84rem}
+.mstep code{font-size:.74rem;color:var(--dim);word-break:break-all}
+
+/* terminal + pool */
+.term{background:var(--term);font-family:var(--f-mono);font-size:.74rem;line-height:1.55;padding:12px 14px;white-space:pre-wrap;word-break:break-all;
+  color:#c9d3f2;flex:1;min-height:0;overflow:hidden;margin:0}
+.term .p{color:var(--good)}.term .o{color:var(--dim)}.term .ok{color:var(--good)}.term .w{color:var(--tron)}
+.tw{flex:1.4 1 0;align-self:stretch}
+.pool{flex:1 1 0;align-self:stretch}
+.ed,.gridwin,.runcol{align-self:stretch}
+.mrow{display:flex;align-items:center;gap:10px;background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:.8rem}
+.mrow .dot{width:9px;height:9px;border-radius:50%;background:var(--good);box-shadow:0 0 10px var(--good);flex:none}
+.mrow b{font-family:var(--f-mono);font-weight:500;font-size:.76rem}
+.mrow small{color:var(--dim);margin-left:auto;white-space:nowrap}
+.pool-note{font-size:.76rem;color:var(--dim)}
+
+/* editor */
+.ed{flex:0 1 640px}
+.code{font-family:var(--f-mono);font-size:.82rem;line-height:1.7;padding:12px 0;margin:0;flex:1;overflow:hidden}
+.ln{display:flex;padding:0 14px;white-space:pre;min-height:1.7em}
+.ln .no{width:2.2em;color:#3c4766;flex:none;user-select:none}
+.ln.add{background:rgba(63,224,160,.08);box-shadow:inset 3px 0 var(--good)}
+.ln .t{overflow:hidden;text-overflow:ellipsis}
+.k{color:#c792ea}.s{color:#c3e88d}.d{color:var(--tron)}.c{color:#5f6b8f}
+
+/* flow (run + grid) */
+.flow{position:relative;flex:1;min-height:0}
+.flow svg{position:absolute;inset:0;width:100%;height:100%}
+.flow line{stroke:#2a3760;stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-dasharray:4 4}
+.node{position:absolute;transform:translate(-50%,-50%);background:var(--panel-2);border:1px solid var(--line);border-radius:10px;
+  padding:7px 10px;text-align:center;font-size:.74rem;white-space:nowrap;transition:border-color .3s, box-shadow .3s, opacity .3s}
+.node b{display:block;font-family:var(--f-mono);font-weight:500;font-size:.72rem}
+.node small{color:var(--dim);font-size:.66rem}
+.node.hub{border-radius:50%;width:64px;height:64px;padding:0;display:grid;place-items:center;font-family:var(--f-display);font-weight:700;font-size:.78rem;
+  border-color:var(--tron);box-shadow:0 0 24px rgba(124,157,255,.35)}
+.node.busy{border-color:var(--good);box-shadow:0 0 18px rgba(63,224,160,.35)}
+.node.no{border-color:var(--bad);opacity:.55}
+.node .tag{display:block;font-size:.64rem;color:var(--bad);margin-top:2px}
+.pk{position:absolute;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:3px;background:var(--warn);box-shadow:0 0 12px var(--warn);opacity:0}
+.pk.back{background:var(--good);box-shadow:0 0 12px var(--good)}
+.need{position:absolute;transform:translate(-50%,-150%);font-family:var(--f-mono);font-size:.66rem;color:var(--warn);white-space:nowrap;opacity:0;transition:opacity .3s}
+.runcol{flex:0 1 860px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.runcol .term{flex:none;min-height:5.2em;border:1px solid var(--line);border-radius:12px}
+.gridwin{flex:0 1 900px}
+.gridbody{display:flex;gap:0;flex:1;min-height:0}
+.log{width:250px;border-left:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:6px;font-size:.72rem;overflow:hidden}
+.log .lh{display:flex;justify-content:space-between;color:var(--dim);font-size:.7rem;text-transform:uppercase;letter-spacing:.08em}
+.log .lh b{color:var(--good);font-family:var(--f-display);font-size:1rem;letter-spacing:0}
+.lr{font-family:var(--f-mono);color:var(--dim);display:flex;gap:6px;white-space:nowrap}
+.lr .okk{color:var(--good)}
+
+/* pilots list */
+.prow{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,1fr)) auto;gap:10px;align-items:center;
+  background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:.8rem}
+.prow.dimmed{opacity:.45}
+.prow b{font-weight:600}.prow small{display:block;color:var(--dim);font-size:.66rem}
+.prow .num{font-family:var(--f-display);font-weight:600;font-variant-numeric:tabular-nums}
+.pill{font-size:.64rem;color:var(--good);border:1px solid var(--good);border-radius:999px;padding:1px 7px;margin-left:6px}
+.acts{display:flex;gap:6px}
+.mini{background:none;border:1px solid var(--line);border-radius:7px;padding:5px 9px;font-size:.72rem;color:var(--dim)}
+.mini.red{color:var(--bad);border-color:rgba(255,91,110,.5)}
+.det{font-family:var(--f-mono);font-size:.72rem;color:var(--dim);display:flex;flex-direction:column;gap:3px;padding:2px 4px}
+.tip{position:absolute;background:var(--ink);border:1px solid var(--bad);color:var(--text);font-size:.72rem;border-radius:8px;padding:6px 9px;white-space:nowrap;
+  opacity:0;transition:opacity .3s;pointer-events:none;transform:translate(-100%,-130%)}
+
+/* end */
+.end{flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:18px}
+.end h2{font-family:var(--f-display);font-size:clamp(1.6rem,4.4vw,2.6rem);margin:0;text-wrap:balance}
+.end p{margin:0;color:var(--dim);max-width:46ch}
+.end .row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.big{background:var(--tron);color:#0a0f22;border:0;border-radius:12px;padding:12px 20px;font-family:var(--f-display);font-weight:600;font-size:1rem;text-decoration:none}
+.big.alt{background:var(--panel);color:var(--text);border:1px solid var(--line)}
+
+/* pointer */
+.ptr{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;border:2px solid #fff;background:rgba(255,255,255,.18);
+  box-shadow:0 2px 12px rgba(0,0,0,.5);pointer-events:none;opacity:0;transition:opacity .3s;z-index:5}
+.ptr.click{transform:scale(.7);background:rgba(124,157,255,.6)}
+
+/* ---------- caption + controls ---------- */
+.capbar{display:flex;align-items:center;gap:12px;min-height:3.4em}
+.who{flex:none;font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;border-radius:999px;padding:5px 10px;border:1px solid}
+.who.us{color:var(--tron);border-color:var(--tron)}
+.who.you{color:var(--good);border-color:var(--good)}
+.caption{font-family:var(--f-display);font-weight:600;font-size:clamp(1.05rem,2.4vw,1.5rem);line-height:1.25;text-wrap:balance;transition:opacity .3s}
+.caption.hide{opacity:0}
+.storybar{display:flex;align-items:center;gap:12px}
+.iconbtn{width:38px;height:38px;border-radius:50%;border:1px solid var(--line);background:var(--panel);display:grid;place-items:center;flex:none}
+.dots{display:flex;gap:6px;flex:1;min-width:0}
+.dots button{flex:1;height:4px;border:0;border-radius:3px;background:var(--line);padding:0;position:relative;overflow:hidden;min-width:10px}
+.dots button i{position:absolute;inset:0;width:0;background:var(--tron)}
+.count{font-family:var(--f-mono);font-size:.76rem;color:var(--dim);flex:none}
+
+/* ---------- manual ---------- */
+.manual h2{font-family:var(--f-display);font-size:1.15rem;margin:16px 0 4px}
+.manual>p{margin:0 0 10px;color:var(--dim);font-size:.9rem}
+.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.st{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;
+  cursor:pointer;transition:border-color .3s, background .3s}
+.st.cur{border-color:var(--tron);background:var(--panel-2)}
+.st .n{grid-row:span 2;width:28px;height:28px;border-radius:50%;border:1px solid var(--line);display:grid;place-items:center;font-family:var(--f-display);font-weight:600;font-size:.82rem}
+.st.cur .n{border-color:var(--tron);color:var(--tron)}
+.st .t{font-weight:600;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.st .t .who{font-size:.6rem;padding:2px 7px}
+.st .x{color:var(--dim);font-size:.86rem;line-height:1.5}
+.st pre{grid-column:2;margin:6px 0 0;background:#0a1022;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:.74rem;line-height:1.6;
+  color:#c9d3f2;overflow-x:auto;white-space:pre}
+.st pre .c{color:#5f6b8f}.st pre .d{color:var(--tron)}
+.copy{grid-column:2;justify-self:start;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:5px 11px;font-size:.76rem;margin-top:4px}
+footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-top:1px solid var(--line);padding-top:14px}
+
+/* no-JavaScript previews (WhatsApp, iOS Quick Look, Mail): the manual below
+   is the whole setup and needs no script, so show it and hide the player. */
+.still *{transition:none!important}
+.no-js .needs-js{display:none!important}
+.fb-note{display:none}
+.no-js .fb-note{display:block;margin:0;font-size:.88rem;color:var(--dim);line-height:1.5}
+.no-js .fb-note a{color:var(--tron)}
+
+@media (max-width:720px){
+  .stage{aspect-ratio:auto;height:470px;min-height:0}
+  .scene{padding:12px;flex-direction:column;gap:10px}
+  /* in a column, flex-basis is height: let windows size to their content and
+     always take the full stage width */
+  .scene>*{width:100%;flex:0 1 auto!important;min-height:0}
+  .scene>.tw,.scene>.gridwin,.scene>.runcol{flex:1 1 auto!important}
+  .ln .t{white-space:pre-wrap;word-break:break-word;padding-left:1.2em;text-indent:-1.2em}
+  .term{font-size:.68rem;padding:10px 12px}
+  .tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .tile b{font-size:1.05rem}
+  .code{font-size:.66rem}
+  .ln{padding:0 10px}.ln .no{width:1.8em}
+  .node{padding:5px 7px;font-size:.66rem}.node b{font-size:.62rem}.node small{font-size:.58rem}
+  .node.hub{width:52px;height:52px;font-size:.68rem}
+  .gridbody{flex-direction:column}
+  .log{width:auto;border-left:0;border-top:1px solid var(--line);height:118px;flex:none}
+  .prow{grid-template-columns:minmax(0,1.4fr) repeat(3,minmax(0,1fr));font-size:.72rem;padding:8px 10px}
+  .prow .acts{grid-column:1/-1;justify-content:flex-end}
+  .mbody{font-size:.8rem}
+  .capbar{align-items:flex-start;flex-direction:column;gap:6px}
+}
+</style>
+
+</head>
+<body>
+<div class="wrap no-js" id="wrap">
+  <header class="top">
+    <div class="brand">TRON<i>.</i><span>Setup</span></div>
+    <a class="ghost" href="https://starkx-cloud.github.io/tron-client/">Try the playground →</a>
+  </header>
+
+  <div class="stage needs-js" id="stage">
+    <!-- 0 · we create the pilot -->
+    <section class="scene" data-s="0">
+      <div class="win" style="flex:0 1 640px">
+        <div class="bar"><i></i><i></i><i></i><span>TRON Console · tron-master-5184.onrender.com/console</span></div>
+        <div class="body">
+          <div class="tiles">
+            <div class="tile"><b id="s0Pilots">3</b><span>Pilots</span></div>
+            <div class="tile"><b>7</b><span>Machines online</span></div>
+            <div class="tile"><b>1,284</b><span>Jobs finished</span></div>
+          </div>
+          <div class="card">
+            <div class="h">New pilot</div>
+            <div class="frow">
+              <div class="inp" id="s0Name"></div>
+              <div class="inp sm" id="s0Id"></div>
+              <button class="btn tap" id="s0Create" type="button" data-at="3.1">Create pilot</button>
+            </div>
+          </div>
+          <div class="card created fade" id="s0Card">
+            <div class="h">Pilot created · Acme AI</div>
+            <div class="keyline">Their key, shown only once <code>9fQxT2Lm…</code></div>
+            <div><button class="btn tap" id="s0Copy" type="button" data-at="6.2">Copy welcome message</button></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1 · the welcome message -->
+    <section class="scene" data-s="1">
+      <div class="win msg fade" id="s1Msg">
+        <div class="mhead"><span class="av">T</span><div><b>TRON team</b><small>to the Acme AI engineering team</small></div></div>
+        <div class="mbody">
+          <p class="fade" data-r="0.5">Your TRON pilot is ready. Your key: <code class="hl">9fQxT2Lm…</code></p>
+          <div class="mstep fade" data-r="1.5"><span class="n">1</span><div><b>Connect the machines you want in your pool</b><code>tron-worker</code></div></div>
+          <div class="mstep fade" data-r="2.4"><span class="n">2</span><div><b>Add one line to your code</b><code>@tron.remote</code></div></div>
+          <div class="mstep fade" data-r="3.3"><span class="n">3</span><div><b>Watch your jobs live</b><code>tron-master-5184.onrender.com/grid/?token=9fQx…</code></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2 · connect machines -->
+    <section class="scene" data-s="2">
+      <div class="win tw">
+        <div class="bar"><i></i><i></i><i></i><span>Terminal · on one of your machines</span></div>
+        <pre class="term" id="s2Term"></pre>
+      </div>
+      <div class="win pool">
+        <div class="bar"><i></i><i></i><i></i><span>Your pool · Acme AI</span></div>
+        <div class="body" style="gap:8px">
+          <div class="mrow fade" id="s2M1"><span class="dot"></span><b>worker-3f9a1c2e</b><small>A100 · 80 GB</small></div>
+          <div class="pool-note fade" id="s2Note">Same two commands on each machine:</div>
+          <div class="mrow fade" id="s2M2"><span class="dot"></span><b>worker-b81d07e4</b><small>RTX 4090 · 24 GB</small></div>
+          <div class="mrow fade" id="s2M3"><span class="dot"></span><b>worker-5c2e9a10</b><small>CPU · 16 GB</small></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3 · add to your code -->
+    <section class="scene" data-s="3">
+      <div class="win ed">
+        <div class="bar"><i></i><i></i><i></i><span>app.py · your code</span></div>
+        <div class="code" id="s3Code"></div>
+      </div>
+    </section>
+
+    <!-- 4 · run it -->
+    <section class="scene" data-s="4">
+      <div class="runcol">
+        <div class="win" style="flex:1">
+          <div class="bar"><i></i><i></i><i></i><span>What TRON does with one call</span></div>
+          <div class="flow" id="s4Flow"></div>
+        </div>
+        <pre class="term" id="s4Term"></pre>
+      </div>
+    </section>
+
+    <!-- 5 · the Grid -->
+    <section class="scene" data-s="5">
+      <div class="win gridwin">
+        <div class="bar"><i></i><i></i><i></i><span>TRON Grid · Acme AI only</span></div>
+        <div class="gridbody">
+          <div class="flow" id="s5Flow"></div>
+          <div class="log" id="s5Log"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6 · we watch every pilot -->
+    <section class="scene" data-s="6">
+      <div class="win" style="flex:0 1 760px;position:relative" id="s6Win">
+        <div class="bar"><i></i><i></i><i></i><span>TRON Console · Pilots</span></div>
+        <div class="body" style="gap:8px">
+          <div class="prow">
+            <div><b>Acme AI</b><span class="pill">live</span><small>acme-ai</small></div>
+            <div><span class="num">3</span><small>machines</small></div>
+            <div><span class="num" id="s6Run">1</span><small>running</small></div>
+            <div><span class="num" id="s6Done">31</span><small>finished</small></div>
+            <div class="acts"><button class="mini" id="s6Det" type="button">Details</button><button class="mini red" id="s6Rev" type="button">Revoke</button></div>
+          </div>
+          <div class="det fade" id="s6Detail">
+            <div>worker-3f9a1c2e · A100 · online · last seen 2 s ago</div>
+            <div>worker-b81d07e4 · RTX 4090 · online · last seen 4 s ago</div>
+            <div>worker-5c2e9a10 · CPU · online · last seen 1 s ago</div>
+          </div>
+          <div class="prow dimmed">
+            <div><b>Pilot B</b><small>pilot-b</small></div>
+            <div><span class="num">2</span><small>machines</small></div>
+            <div><span class="num">0</span><small>running</small></div>
+            <div><span class="num">412</span><small>finished</small></div>
+            <div class="acts"><button class="mini" type="button" tabindex="-1">Details</button><button class="mini red" type="button" tabindex="-1">Revoke</button></div>
+          </div>
+          <div class="prow dimmed">
+            <div><b>Pilot C</b><small>pilot-c</small></div>
+            <div><span class="num">2</span><small>machines</small></div>
+            <div><span class="num">2</span><small>running</small></div>
+            <div><span class="num">841</span><small>finished</small></div>
+            <div class="acts"><button class="mini" type="button" tabindex="-1">Details</button><button class="mini red" type="button" tabindex="-1">Revoke</button></div>
+          </div>
+        </div>
+        <div class="tip" id="s6Tip">Turns this key off immediately</div>
+      </div>
+    </section>
+
+    <!-- 7 · done -->
+    <section class="scene end" data-s="7">
+      <h2>That's the whole setup.</h2>
+      <p>Your machines, your code, one key. Everything else is TRON's job.</p>
+      <div class="row">
+        <button class="big alt" id="replay" type="button">↺ Watch again</button>
+        <a class="big" href="https://starkx-cloud.github.io/tron-client/">Try the playground →</a>
+      </div>
+    </section>
+
+    <div class="ptr" id="ptr"></div>
+  </div>
+
+  <div class="capbar needs-js"><span class="who us" id="who">TRON team</span><div class="caption" id="caption"></div></div>
+  <div class="storybar needs-js">
+    <button class="iconbtn" id="play" type="button" aria-label="Pause"></button>
+    <div class="dots" id="dots"></div>
+    <span class="count" id="count">1 / 7</span>
+  </div>
+
+  <p class="fb-note">This preview can't play the animated walkthrough. Open <a href="https://starkx-cloud.github.io/tron-client/setup/">starkx-cloud.github.io/tron-client/setup</a> in a browser to watch it. The steps below are the complete setup.</p>
+
+  <section class="manual" aria-label="Setup steps">
+    <h2>The steps</h2>
+    <p><span class="needs-js">Tap a step to watch it. </span>Commands are the exact ones the TRON console sends each new pilot.</p>
+    <ol class="steps" id="steps">
+      <li class="st" data-go="0"><span class="n">1</span>
+        <div class="t">We create your pilot <span class="who us">TRON team</span></div>
+        <div class="x">One click in the TRON console gives your company its own private key.</div></li>
+      <li class="st" data-go="1"><span class="n">2</span>
+        <div class="t">You get one message <span class="who us">TRON team</span></div>
+        <div class="x">Your key and server address, already filled into every command below.</div></li>
+      <li class="st" data-go="2"><span class="n">3</span>
+        <div class="t">Connect your machines <span class="who you">You</span></div>
+        <div class="x">On each machine you want in the pool (Linux or macOS):</div>
+<pre id="cmdWorker">pip install "tron-client[worker] @ git+https://github.com/StarkX-cloud/tron-client"
+
+TRON_MASTER_URL=https://tron-master-5184.onrender.com \
+TRON_API_AUTH_TOKEN=YOUR_PILOT_KEY \
+tron-worker</pre>
+        <button class="copy needs-js" type="button" data-copy="cmdWorker">Copy</button></li>
+      <li class="st" data-go="3"><span class="n">4</span>
+        <div class="t">Add it to your code <span class="who you">You</span></div>
+        <div class="x">Where your code runs:</div>
+<pre id="cmdCode">pip install git+https://github.com/StarkX-cloud/tron-client
+
+import tron
+tron.set_config_url("https://tron-master-5184.onrender.com")
+tron.set_auth_token("YOUR_PILOT_KEY")
+
+<span class="d">@tron.remote(local_first=False, memory_gb=40)</span>  <span class="c"># memory_gb is optional</span>
+def embed(batch):
+    return model.encode(batch)
+
+vectors = embed(docs).get()</pre>
+        <button class="copy needs-js" type="button" data-copy="cmdCode">Copy</button></li>
+      <li class="st" data-go="4"><span class="n">5</span>
+        <div class="t">Run your code as usual <span class="who you">You</span></div>
+        <div class="x">Each call goes to one of your machines that has enough memory for it, and the result comes back to your code.</div></li>
+      <li class="st" data-go="5"><span class="n">6</span>
+        <div class="t">Watch it live <span class="who you">You</span></div>
+        <div class="x">Your Grid link shows your machines and your jobs, and nobody else's.</div></li>
+      <li class="st" data-go="6"><span class="n">7</span>
+        <div class="t">We keep an eye on it <span class="who us">TRON team</span></div>
+        <div class="x">The console shows each pilot's machines and job counts live. One click revokes a key.</div></li>
+    </ol>
+  </section>
+
+  <footer>
+    The screens above are simplified re-creations of the real TRON console, terminal output and Grid, with a made-up company and key. The commands and code are real: they are what the console generates for a new pilot. Windows machines set the two worker variables with <code>set</code> or <code>$env:</code> instead. A pilot key only reaches machines connected with that same key.
+  </footer>
+</div>
+
+<script>
+(function(){
+'use strict';
+var wrap = document.getElementById('wrap');
+wrap.classList.remove('no-js');
+var RM = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+function $(id){ return document.getElementById(id); }
+function clamp(x,a,b){ return Math.max(a, Math.min(b, x)); }
+function seg(t,a,b){ return clamp((t-a)/(b-a),0,1); }
+function ease(x){ return x<.5 ? 2*x*x : 1-Math.pow(-2*x+2,2)/2; }
+function typed(s,t,a,cps){ return s.slice(0, Math.max(0, Math.floor((t-a)*cps))); }
+function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+var cache = new WeakMap();
+function html(el, h){ if(cache.get(el)!==h){ cache.set(el,h); el.innerHTML=h; } }
+function cls(el, c, on){ el.classList.toggle(c, !!on); }
+function now(){ return performance.now()/1000; }
+
+var stage=$('stage'), ptr=$('ptr');
+var SERVER='https://tron-master-5184.onrender.com';
+
+// ---------- terminal helper ----------
+// lines: [startTime, kind, text, cps] — 'p' = typed prompt, else printed at startTime.
+function term(el, t, lines){
+  var out='';
+  for(var i=0;i<lines.length;i++){
+    var L=lines[i]; if(t<L[0]) break;
+    if(L[1]==='p'){
+      var s=typed(L[2], t, L[0], L[3]||40), done=s.length>=L[2].length;
+      out += '<span class="p">$ </span>'+esc(s)+(done?'':'<span class="caret"></span>')+'\n';
+    } else out += '<span class="'+L[1]+'">'+esc(L[2])+'</span>\n';
+  }
+  html(el, out);
+}
+
+// ---------- flow helper (run scene + Grid) ----------
+var NODES = {
+  app:{x:13,y:50,h:'<b>your code</b><small>app.py</small>'},
+  hub:{x:44,y:50,hub:true,h:'TRON'},
+  m1:{x:82,y:20,h:'<b>worker-3f9a1c2e</b><small>A100 · 80 GB</small>'},
+  m2:{x:82,y:50,h:'<b>worker-b81d07e4</b><small>RTX 4090 · 24 GB</small>'},
+  m3:{x:82,y:80,h:'<b>worker-5c2e9a10</b><small>CPU · 16 GB</small>'}
+};
+function buildFlow(el, withApp){
+  var keys = withApp ? ['app','hub','m1','m2','m3'] : ['hub','m1','m2','m3'];
+  var svg='<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">';
+  if(withApp) svg+='<line x1="13" y1="50" x2="44" y2="50"/>';
+  ['m1','m2','m3'].forEach(function(k){ svg+='<line x1="44" y1="50" x2="'+NODES[k].x+'" y2="'+NODES[k].y+'"/>'; });
+  svg+='</svg>';
+  el.innerHTML = svg;
+  var refs={pk:[]};
+  keys.forEach(function(k){
+    var n=document.createElement('div'); n.className='node'+(NODES[k].hub?' hub':'');
+    n.style.left=NODES[k].x+'%'; n.style.top=NODES[k].y+'%'; n.innerHTML=NODES[k].h;
+    el.appendChild(n); refs[k]=n;
+  });
+  for(var i=0;i<6;i++){ var p=document.createElement('div'); p.className='pk'; el.appendChild(p); refs.pk.push(p); }
+  var need=document.createElement('div'); need.className='need'; el.appendChild(need); refs.need=need;
+  return refs;
+}
+// put packet p on the a->b segment at fraction f (hidden when f is outside 0..1)
+function pkAt(p, a, b, f, back){
+  if(f<=0 || f>=1){ p.style.opacity=0; return; }
+  var e=ease(f), A=NODES[a], B=NODES[b];
+  p.style.left=(A.x+(B.x-A.x)*e)+'%'; p.style.top=(A.y+(B.y-A.y)*e)+'%'; p.style.opacity=1; cls(p,'back',back);
+}
+
+var f4=buildFlow($('s4Flow'), true);
+var f5=buildFlow($('s5Flow'), false);
+f4.m2.insertAdjacentHTML('beforeend','<span class="tag">too small</span>');
+f4.m3.insertAdjacentHTML('beforeend','<span class="tag">too small</span>');
+var tag4=[f4.m2.querySelector('.tag'), f4.m3.querySelector('.tag')];
+
+// ---------- editor ----------
+var CODE = [
+  // [text html once fully shown, plain text for typing, added?]
+  ['import tron', 1],
+  ['tron.set_config_url("'+SERVER+'")', 1],
+  ['tron.set_auth_token("9fQxT2Lm…")', 1],
+  ['', 0],
+  ['@tron.remote(local_first=False, memory_gb=40)', 1],
+  ['def embed(batch):', 0],
+  ['    return model.encode(batch)', 0],
+  ['', 0],
+  ['vectors = embed(docs)', 0]
+];
+function hiPy(s){
+  var h=esc(s);
+  h=h.replace(/(&quot;|")([^"]*)(")/g,'<span class="s">"$2"</span>');
+  h=h.replace(/^(@tron\.remote)/,'<span class="d">$1</span>');
+  h=h.replace(/\b(import|def|return)\b/g,'<span class="k">$1</span>');
+  return h;
+}
+
+// ---------- scenes ----------
+// Each render(t) draws the scene at time t from scratch, so pause, jump and
+// tap-to-skip all work the same way. ptr: [time, elementId, click?].
+var SC = [
+  { who:'us', cap:'We create your pilot. One click, one private key.', dur:8.5,
+    ptr:[[0.6,'s0Name'],[3.1,'s0Create',1],[6.2,'s0Copy',1]],
+    render:function(t){
+      var name=typed('Acme AI', t, 1.0, 9);
+      html($('s0Name'), name ? esc(name)+(t<1.9?'<span class="caret"></span>':'') : '<span class="ph">Company name</span>');
+      cls($('s0Name'),'focus', t>0.6 && t<2.0);
+      html($('s0Id'), t>1.9 ? 'acme-ai' : '<span class="ph">tenant id</span>');
+      cls($('s0Create'),'ready', t>2.0 && t<3.1); cls($('s0Create'),'press', t>3.1 && t<3.35);
+      cls($('s0Card'),'in', t>3.4);
+      $('s0Pilots').textContent = t>3.4 ? '4' : '3';
+      cls($('s0Copy'),'ready', t>4.4 && t<6.2); cls($('s0Copy'),'done', t>6.2);
+      $('s0Copy').textContent = t>6.2 ? 'Copied ✓' : 'Copy welcome message';
+    }},
+  { who:'us', cap:'You get one message. Your key is already filled in.', dur:7,
+    render:function(t){
+      cls($('s1Msg'),'in', t>0.1);
+      $('s1Msg').querySelectorAll('[data-r]').forEach(function(el){ cls(el,'in', t>parseFloat(el.dataset.r)); });
+    }},
+  { who:'you', cap:'Run two commands on each machine. It joins your pool.', dur:13.5,
+    render:function(t){
+      term($('s2Term'), t, [
+        [0.5,'p','pip install "tron-client[worker] @ git+https://github.com/StarkX-cloud/tron-client"',42],
+        [2.8,'o','Collecting tron-client[worker] …'],
+        [3.6,'ok','Successfully installed … tron-client-0.1.0'],
+        [4.3,'p','TRON_MASTER_URL='+SERVER+' TRON_API_AUTH_TOKEN=9fQxT2Lm… tron-worker',48],
+        [7.4,'w','[WORKER] Registered worker-3f9a1c2e with TRON master at '+SERVER]
+      ]);
+      cls($('s2M1'),'in', t>7.6); cls($('s2Note'),'in', t>8.8); cls($('s2M2'),'in', t>9.8); cls($('s2M3'),'in', t>10.8);
+    }},
+  { who:'you', cap:'Add a few lines to your code. Nothing else changes.', dur:10,
+    render:function(t){
+      // Added lines slide in one by one above the existing function.
+      var h='', at=0.6, CPS=34, no=0;
+      for(var i=0;i<CODE.length;i++){
+        var s=CODE[i][0], add=CODE[i][1];
+        if(add){
+          var start=at; at=start + s.length/CPS + 0.25;
+          if(t<start) continue;
+          var txt=typed(s, t, start, CPS), typing=txt.length<s.length;
+          h+='<div class="ln add"><span class="no">'+(++no)+'</span><span class="t">'+hiPy(txt)+(typing?'<span class="caret"></span>':'')+'</span></div>';
+        } else {
+          if(i===3 && t<0.6) continue;
+          var line=s, last=i===CODE.length-1;
+          if(last) line += typed('.get()', t, at+0.2, 8);
+          h+='<div class="ln'+(last && t>at+0.2?' add':'')+'"><span class="no">'+(++no)+'</span><span class="t">'+hiPy(line)+'</span></div>';
+        }
+      }
+      html($('s3Code'), h);
+    }},
+  { who:'you', cap:'Run it as usual. TRON sends the job to a machine it fits on.', dur:9.5,
+    render:function(t){
+      term($('s4Term'), t, [
+        [0.3,'p','python app.py',16],
+        [7.4,'ok','512 vectors ready  (ran on worker-3f9a1c2e)']
+      ]);
+      // app -> hub, the hub checks memory, hub -> A100, work, and back
+      pkAt(f4.pk[0],'app','hub', seg(t,1.3,2.3));
+      f4.need.style.left=NODES.hub.x+'%'; f4.need.style.top=(NODES.hub.y-9)+'%';
+      f4.need.textContent='needs 40 GB'; f4.need.style.opacity = (t>2.2 && t<4.2) ? 1 : 0;
+      cls(f4.m3,'no', t>2.6 && t<5); tag4[1].style.display = (t>2.6 && t<5) ? 'block' : 'none';
+      cls(f4.m2,'no', t>3.0 && t<5); tag4[0].style.display = (t>3.0 && t<5) ? 'block' : 'none';
+      pkAt(f4.pk[1],'hub','m1', seg(t,3.6,4.5));
+      cls(f4.m1,'busy', t>4.5 && t<6.0);
+      pkAt(f4.pk[2],'m1','hub', seg(t,5.9,6.6), true);
+      pkAt(f4.pk[3],'hub','app', seg(t,6.6,7.3), true);
+    }},
+  { who:'you', cap:'Watch every job live on your own Grid.', dur:8.5,
+    render:function(t){
+      var M=['m1','m2','m1','m3','m2','m1'], busy={m1:0,m2:0,m3:0}, rows=[], done=31, P=0.75;
+      for(var k=0;k<12;k++){
+        var s=k*P, m=M[k%M.length], f=seg(t, s, s+0.9);
+        if(k<6) pkAt(f5.pk[k],'hub',m,f);
+        if(t>s+0.9 && t<s+2.2) busy[m]=1;
+        if(t>s+2.2){ done++; rows.unshift([33+k, m]); }
+      }
+      // reuse the 6 packets for the second wave
+      for(var j=6;j<12;j++){ var s2=j*P, f2=seg(t,s2,s2+0.9); if(f2>0 && f2<1) pkAt(f5.pk[j-6],'hub',M[j%M.length],f2); }
+      cls(f5.m1,'busy',busy.m1); cls(f5.m2,'busy',busy.m2); cls(f5.m3,'busy',busy.m3);
+      var names={m1:'worker-3f9a',m2:'worker-b81d',m3:'worker-5c2e'};
+      var h='<div class="lh">Finished <b>'+done+'</b></div>';
+      rows.slice(0,5).forEach(function(r){ h+='<div class="lr"><span class="okk">done</span> job '+r[0]+' · '+names[r[1]]+'</div>'; });
+      if(!rows.length) h+='<div class="lr">waiting for jobs…</div>';
+      html($('s5Log'), h);
+    }},
+  { who:'us', cap:'We watch every pilot live, and can switch a key off in one click.', dur:8.5,
+    ptr:[[2.2,'s6Det',1],[5.4,'s6Rev']],
+    render:function(t){
+      $('s6Done').textContent = 31 + Math.floor(t/0.9);
+      $('s6Run').textContent = (Math.floor(t/1.3)%2) ? '2' : '1';
+      cls($('s6Detail'),'in', t>2.3);
+      var tip=$('s6Tip'), show = t>5.6 && t<8.2;
+      if(show){ var r=$('s6Rev').getBoundingClientRect(), w=$('s6Win').getBoundingClientRect();
+        tip.style.left=(r.right-w.left)+'px'; tip.style.top=(r.top-w.top)+'px'; }
+      tip.style.opacity = show ? 1 : 0;
+    }},
+  { who:'both', cap:'', dur:0, render:function(){} }
+];
+
+// ---------- pointer ----------
+function centerOf(id){
+  var r=$(id).getBoundingClientRect(), s=stage.getBoundingClientRect();
+  return [r.left-s.left+r.width/2, r.top-s.top+r.height/2];
+}
+var ptrFrom=null;
+function renderPtr(sc, t){
+  if(!sc.ptr){ ptr.style.opacity=0; return; }
+  var K=sc.ptr, s=stage.getBoundingClientRect();
+  var start=[s.width*0.7, s.height*0.95];
+  var pos=start, click=false;
+  for(var i=0;i<K.length;i++){
+    var arrive=K[i][0], moveStart=arrive-0.8, prev = i ? centerOf(K[i-1][1]) : start;
+    var tgt=centerOf(K[i][1]);
+    if(t<moveStart){ pos=prev; break; }
+    var f=ease(seg(t,moveStart,arrive));
+    pos=[prev[0]+(tgt[0]-prev[0])*f, prev[1]+(tgt[1]-prev[1])*f];
+    if(K[i][2] && t>=arrive && t<arrive+0.25) click=true;
+    if(t<arrive) break;
+  }
+  ptr.style.left=pos[0]+'px'; ptr.style.top=pos[1]+'px';
+  ptr.style.opacity = t>0.2 ? 1 : 0; cls(ptr,'click',click);
+}
+
+// ---------- player ----------
+var scenes=stage.querySelectorAll('.scene'), dotsEl=$('dots'), steps=document.querySelectorAll('.st');
+var LAST=SC.length-1;
+SC.forEach(function(sc,i){
+  if(i===LAST) return;
+  var b=document.createElement('button'); b.type='button'; b.setAttribute('aria-label','Step '+(i+1)); b.innerHTML='<i></i>';
+  b.addEventListener('click', function(){ go(i); });
+  dotsEl.appendChild(b);
+});
+var st={i:0, t:0, playing:!RM};
+var ICON_PAUSE='<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="1.5" width="3.5" height="11" rx="1" fill="currentColor"/><rect x="8.5" y="1.5" width="3.5" height="11" rx="1" fill="currentColor"/></svg>';
+var ICON_PLAY='<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 1.8 12 7l-8.5 5.2z" fill="currentColor"/></svg>';
+function setPlay(p){ st.playing=p; $('play').innerHTML = p ? ICON_PAUSE : ICON_PLAY; $('play').setAttribute('aria-label', p ? 'Pause' : 'Play'); }
+var caption=$('caption'), who=$('who');
+function go(i){
+  st.i=i; st.t=0;
+  scenes.forEach(function(s,k){ cls(s,'on', k===i); s.setAttribute('aria-hidden', k===i ? 'false' : 'true'); });
+  var sc=SC[i];
+  caption.classList.add('hide');
+  setTimeout(function(){ caption.textContent = sc.cap || 'Ask the TRON team for your pilot key.'; caption.classList.remove('hide'); }, RM?0:200);
+  who.className='who '+(sc.who==='you'?'you':'us');
+  who.textContent = sc.who==='you' ? 'You' : sc.who==='us' ? 'TRON team' : 'Done';
+  if(sc.who==='both') who.className='who you';
+  steps.forEach(function(s,k){ cls(s,'cur', k===i); });
+  $('count').textContent = (Math.min(i,LAST-1)+1)+' / '+LAST;
+  var bs=dotsEl.children; for(var k=0;k<bs.length;k++) bs[k].firstChild.style.width = k<i ? '100%' : '0';
+  if(i===LAST) setPlay(false);
+}
+$('play').addEventListener('click', function(){
+  if(st.i===LAST){ go(0); setPlay(true); return; }
+  setPlay(!st.playing);
+});
+$('replay').addEventListener('click', function(){ go(0); setPlay(true); });
+// Tapping a pulsing button in a mock does what the pointer was about to do.
+stage.querySelectorAll('[data-at]').forEach(function(b){
+  b.addEventListener('click', function(){ var at=parseFloat(b.dataset.at); if(st.t<at) st.t=at; });
+});
+steps.forEach(function(li){
+  li.addEventListener('click', function(e){
+    if(e.target.closest('.copy') || e.target.closest('pre')) return;
+    go(parseInt(li.dataset.go,10)); setPlay(true);
+    var top=stage.getBoundingClientRect().top;
+    if(top<0 || top>window.innerHeight*0.5) window.scrollBy({top: top-12, behavior: RM?'auto':'smooth'});
+  });
+});
+document.querySelectorAll('.copy').forEach(function(b){
+  b.addEventListener('click', function(){
+    var pre=$(b.dataset.copy), txt=pre.innerText;
+    var done=function(){ b.textContent='Copied'; setTimeout(function(){ b.textContent='Copy'; },1400); };
+    var fallback=function(){ var r=document.createRange(); r.selectNodeContents(pre); var s=getSelection(); s.removeAllRanges(); s.addRange(r); b.textContent='Selected, copy it'; };
+    try{ navigator.clipboard.writeText(txt).then(done, fallback); } catch(e){ fallback(); }
+  });
+});
+
+var onScreen=true;
+if('IntersectionObserver' in window){
+  new IntersectionObserver(function(es){ onScreen=es[0].isIntersecting; }, {threshold:0.2}).observe(stage);
+}
+var last=now();
+function frame(){
+  var T=now(), dt=Math.min(0.5, T-last); last=T;
+  if(onScreen){
+    var sc=SC[st.i];
+    if(st.playing && sc.dur){
+      st.t+=dt;
+      var d=dotsEl.children[st.i]; if(d) d.firstChild.style.width = clamp(st.t/sc.dur,0,1)*100+'%';
+      if(st.t>=sc.dur) go(st.i+1);
+    }
+    SC[st.i].render(st.t);
+    renderPtr(SC[st.i], st.t);
+  }
+  requestAnimationFrame(frame);
+}
+setPlay(st.playing);
+go(0);
+if(RM){ st.t=SC[0].dur-0.01; }
+// ?at=scene:seconds freezes one moment (used to check every scene's layout).
+var at=/[?&]at=(\d+):([\d.]+)/.exec(location.search);
+if(at){ wrap.classList.add('still'); go(+at[1]); st.t=+at[2]; setPlay(false); }
+requestAnimationFrame(frame);
+})();
+</script>
+
+</body>
+</html>
