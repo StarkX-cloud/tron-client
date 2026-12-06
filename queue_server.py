@@ -1130,6 +1130,12 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
         # fits, instead of checking one fixed size. {} (the default) leaves
         # placement exactly as before. `model` is informational only.
         "memory_by_dtype_gb": sanitize_memory_by_dtype(job.get("memory_by_dtype_gb")),
+        # A declared budget for this job, in dollars. 0 (the default) means
+        # no budget was declared, which is NOT a budget of zero. Enforced
+        # as a hard constraint by tron/spine/matcher.py once a cost can
+        # actually be predicted for a given machine -- a job is never
+        # refused because an *unknown* cost might exceed a budget.
+        "max_cost_usd": float(job.get("max_cost_usd", 0) or 0),
         "model": str(job.get("model") or "")[:200],
         # How many times _watchdog_loop has already requeued this job
         # after a dead worker was holding it. Without this a job whose
@@ -1188,6 +1194,7 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
             "transfer_bytes": enriched_job["transfer_bytes"],
             "required_memory_gb": enriched_job["required_memory_gb"],
             "memory_by_dtype_gb": enriched_job["memory_by_dtype_gb"],
+            "max_cost_usd": enriched_job["max_cost_usd"],
             "model": enriched_job["model"],
             "submitted_at": enriched_job["submitted_at"],
         },
@@ -1403,7 +1410,11 @@ def scheduler_whatif(payload: dict = None, tenant_id: str = Depends(_resolve_ten
                 snap.record_latency("master", name, float(lat))
             if bw is not None and float(bw) > 0:
                 snap.record_bandwidth("master", name, float(bw))
-        return [[jid, w] for jid, w in match_jobs_to_workers(jobs, idle, snap, outcome_log=training_outcomes)]
+        return [[jid, w] for jid, w in match_jobs_to_workers(
+            jobs, idle, snap, outcome_log=training_outcomes,
+            rate_card=_rate_card(), runtime_history=runtime_history,
+            cost_penalty_weight=COST_PENALTY_WEIGHT,
+        )]
 
     baseline = _assign(apply_overrides=False)
     hypothetical = _assign(apply_overrides=True)
@@ -1684,10 +1695,30 @@ def _claim_job(worker_name: str, job: dict) -> str:
         job_store[job_id]["fit"] = dict(job["fit"])
     workers[worker_name]["status"] = "busy"
     workers[worker_name]["load"] += job.get("memory_gb", 1)
+    # What this placement predicted, captured at the moment the decision
+    # was made rather than reconstructed afterwards — a prediction scored
+    # against history that has since been updated by the job's own run
+    # would be marking its own homework. /complete reads this back and
+    # files one predicted-vs-actual row (see _record_cost_outcome).
+    # None/absent for work this deployment has never run, which is the
+    # honest common case early on and why the calibration report leads
+    # with coverage rather than error.
+    prediction = runtime_history.predict(
+        job.get("fn_hash") or "", worker_name,
+        plan=(job.get("fit") or {}).get("dtype"),
+    )
+    if prediction is not None:
+        running_prediction = prediction.to_dict()
+        running_prediction["cost_usd"] = _rate_card().cost_usd(worker_name, prediction.seconds)
+        job_store[job_id]["predicted"] = dict(running_prediction)
+    else:
+        running_prediction = None
+
     running_jobs[job_id] = {
         "worker": worker_name,
         "start_time": time.time(),
         "job": job,
+        "cost_prediction": running_prediction,
     }
     # Phase 2c/load-shaper: this job's inputs are now on the wire to this
     # worker. Idempotent with any reservation _run_match_cycle already made.
@@ -2028,7 +2059,11 @@ def _run_match_cycle():
             if not tenant_workers:
                 continue
             assignments.extend(
-                match_jobs_to_workers(tenant_jobs, tenant_workers, topology, outcome_log=training_outcomes)
+                match_jobs_to_workers(
+                    tenant_jobs, tenant_workers, topology, outcome_log=training_outcomes,
+                    rate_card=_rate_card(), runtime_history=runtime_history,
+                    cost_penalty_weight=COST_PENALTY_WEIGHT,
+                )
             )
         for job_id, worker_name in assignments:
             index = next((i for i, j in enumerate(job_queue) if j["id"] == job_id), None)
@@ -2060,7 +2095,10 @@ def _run_match_cycle():
             if not tenant_workers:
                 continue
             reasons = {
-                name: infeasibility_reason(job, name, w, topology)
+                name: infeasibility_reason(
+                    job, name, w, topology,
+                    rate_card=_rate_card(), runtime_history=runtime_history,
+                )
                 for name, w in tenant_workers.items()
             }
             if not all(reasons.values()):
@@ -2197,6 +2235,7 @@ def _restore_state_from_spine() -> dict:
             "transfer_bytes": float(metadata.get("transfer_bytes", 0) or 0),
             "required_memory_gb": float(metadata.get("required_memory_gb", 0) or 0),
             "memory_by_dtype_gb": sanitize_memory_by_dtype(metadata.get("memory_by_dtype_gb")),
+            "max_cost_usd": float(metadata.get("max_cost_usd", 0) or 0),
             "model": str(metadata.get("model") or "")[:200],
             "requeue_count": int(metadata.get("requeue_count", 0)),
         }

@@ -33,6 +33,7 @@ from __future__ import annotations
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from .cost import DEFAULT_COST_PENALTY_WEIGHT
 from .fit import FIT_DOWNGRADE_PENALTY, best_fit, is_shrinkable, no_fit_reason
 from .topology import TopologyMap
 
@@ -119,7 +120,44 @@ def memory_fits(job: dict, worker_name: str, worker: dict, topology: TopologyMap
     return True
 
 
-def infeasibility_reason(job: dict, worker_name: str, worker: dict, topology: TopologyMap) -> str | None:
+def predicted_cost_usd(
+    job: dict, worker_name: str, rate_card, runtime_history, plan=None,
+) -> float | None:
+    """What this job is predicted to cost on this worker, or None.
+
+    None unless *both* halves are known: the operator has declared a
+    $/hour for this machine, and this deployment has really run this exact
+    work (same `fn_hash`, same plan) before. Either missing means unknown,
+    and unknown must never be rendered as 0 — a machine nobody priced, or
+    work nobody has run, would otherwise look free and therefore optimal.
+    """
+    if rate_card is None or runtime_history is None:
+        return None
+    fn_hash = job.get("fn_hash")
+    if not fn_hash:
+        return None
+    prediction = runtime_history.predict(fn_hash, worker_name, plan=plan)
+    if prediction is None:
+        return None
+    return rate_card.cost_usd(worker_name, prediction.seconds)
+
+
+def _exceeds_budget(job: dict, predicted_cost: float) -> bool:
+    """Whether this placement would break the job's declared budget.
+
+    Zero/absent `max_cost_usd` means no budget was declared, which is not
+    a budget of zero. Only ever consulted when a real cost estimate
+    exists: refusing a placement because an *unknown* cost might exceed a
+    budget would make a job unschedulable precisely where there is no
+    evidence against it, which is the opposite of what the ladder of
+    "zero unless known" rules in this module is for.
+    """
+    budget = float(job.get("max_cost_usd", 0) or 0)
+    return budget > 0 and predicted_cost > budget
+
+
+def infeasibility_reason(job: dict, worker_name: str, worker: dict, topology: TopologyMap,
+                         rate_card=None, runtime_history=None) -> str | None:
     """Why this job cannot run on this worker, in words, or None if it can.
 
     The hard gates in `score_pair` return INFEASIBLE_SCORE, and
@@ -141,24 +179,46 @@ def infeasibility_reason(job: dict, worker_name: str, worker: dict, topology: To
         return "job requires a GPU; this worker has none"
 
     # Same branch as memory_fits, so a shrinkable job no precision of
-    # which fits is labelled, not left starving silently.
+    # which fits is labelled, not left starving silently. Note the
+    # structure: a shrinkable job that DOES fit falls through to the
+    # budget check below rather than returning early, because fitting is
+    # not the only way a placement can be refused.
     if is_shrinkable(job):
-        return no_fit_reason(job, worker_name, worker, topology)
+        no_fit = no_fit_reason(job, worker_name, worker, topology)
+        if no_fit is not None:
+            return no_fit
+    else:
+        required_gb = float(job.get("required_memory_gb", 0) or 0)
+        if required_gb > 0:
+            total_capacity_gb = worker.get("memory_gb")
+            if total_capacity_gb is not None and float(total_capacity_gb) < required_gb:
+                return (
+                    f"job needs {required_gb:g}GB; this worker's total capacity is "
+                    f"{float(total_capacity_gb):g}GB"
+                )
+            free_gb = topology.memory(worker_name)
+            if free_gb is not None and free_gb < required_gb:
+                return (
+                    f"job needs {required_gb:g}GB; this worker reports only "
+                    f"{free_gb:.2f}GB free right now"
+                )
 
-    required_gb = float(job.get("required_memory_gb", 0) or 0)
-    if required_gb > 0:
-        total_capacity_gb = worker.get("memory_gb")
-        if total_capacity_gb is not None and float(total_capacity_gb) < required_gb:
-            return (
-                f"job needs {required_gb:g}GB; this worker's total capacity is "
-                f"{float(total_capacity_gb):g}GB"
-            )
-        free_gb = topology.memory(worker_name)
-        if free_gb is not None and free_gb < required_gb:
-            return (
-                f"job needs {required_gb:g}GB; this worker reports only "
-                f"{free_gb:.2f}GB free right now"
-            )
+    # The budget gate, in words. Same rule score_pair enforces, kept here
+    # so a job refused on cost says so instead of queueing silently —
+    # the whole reason this function exists.
+    plan = None
+    if is_shrinkable(job):
+        choice = best_fit(job, worker_name, worker, topology)
+        if choice is not None:
+            plan = choice.dtype
+    predicted = predicted_cost_usd(job, worker_name, rate_card, runtime_history, plan=plan)
+    if predicted is not None and _exceeds_budget(job, predicted):
+        budget = float(job.get("max_cost_usd", 0) or 0)
+        where = f" at {plan}" if plan else ""
+        return (
+            f"job's budget is ${budget:.4f}; running it here{where} is predicted to cost "
+            f"${predicted:.4f}"
+        )
 
     return None
 
@@ -191,6 +251,9 @@ def score_pair(
     master_node: str = "master",
     outcome_log=None,
     memory_aware: bool = True,
+    rate_card=None,
+    runtime_history=None,
+    cost_penalty_weight: float = DEFAULT_COST_PENALTY_WEIGHT,
 ) -> float:
     """Same scoring logic as GlobalDecisionBrain.decide, exposed standalone
     so the matcher can build a full cost matrix without going through the
@@ -200,6 +263,8 @@ def score_pair(
             - (latency_ms / 100) * compute_weight        # RTT cost, per Phase 2a
             - transfer_seconds * BANDWIDTH_PENALTY_WEIGHT # input-shipping cost, Phase 2c
             + (node_quality - 0.5) * OUTCOME_QUALITY_WEIGHT # track record, closing the outcomes loop
+            - fit_steps_down * FIT_DOWNGRADE_PENALTY     # precision given up, see fit.py
+            - predicted_cost_usd * cost_penalty_weight   # what running it here will cost
 
     unless `memory_fits` rules the pair out entirely, in which case this
     returns INFEASIBLE_SCORE the same way a missing GPU does.
@@ -207,6 +272,24 @@ def score_pair(
     `outcome_log` is optional (a tron.orchestrator.outcomes.OutcomeLog) —
     omit it and this scores exactly as it did before outcome feedback
     existed.
+
+    `rate_card` / `runtime_history` are optional (tron/spine/cost.py) and
+    together make this an economic decision rather than a purely technical
+    one: what the job is predicted to cost on this specific machine,
+    priced from the operator's declared $/hour and this machine's own
+    record of how long this exact work takes. Both are needed. The term is
+    **zero unless the rate is declared AND real history exists** — the
+    same "zero unless known" contract `_transfer_penalty` follows, and for
+    the same reason: adding it cannot perturb a placement made before
+    anyone priced anything, only sharpen one once real numbers are in. An
+    unpriced machine is left out of the cost comparison rather than
+    winning it by looking free.
+
+    It also adds one hard constraint, which is the part that makes "under
+    real execution constraints" true: a job declaring `max_cost_usd` is
+    INFEASIBLE on a machine where it is predicted to cost more than that.
+    A budget is a constraint, not a preference, so it belongs with the GPU
+    and memory gates rather than in the score.
 
     `memory_aware=False` reproduces this function's exact pre-memory-fit
     behavior (the `memory_fits` check is skipped entirely) — it exists so
@@ -232,11 +315,31 @@ def score_pair(
     # worker that can run it at the highest precision. Zero for every job
     # without a precision ladder, so no existing placement changes.
     downgrade_penalty = 0.0
+    planned_dtype = None
     if memory_aware and is_shrinkable(job):
         choice = best_fit(job, worker_name, worker, topology)
         if choice is not None:
             downgrade_penalty = choice.steps_down * FIT_DOWNGRADE_PENALTY
-    return priority - penalty - bandwidth_penalty + quality_bonus - downgrade_penalty
+            planned_dtype = choice.dtype
+
+    # Fit chose *how* this would run on this machine; cost is what running
+    # it that way there is predicted to cost. The two compose: the runtime
+    # prediction is keyed on the chosen precision, because int8 and fp16
+    # are genuinely different speeds for the same work.
+    predicted_cost = predicted_cost_usd(
+        job, worker_name, rate_card, runtime_history, plan=planned_dtype,
+    )
+    if predicted_cost is None:
+        cost_penalty = 0.0
+    else:
+        if _exceeds_budget(job, predicted_cost):
+            return INFEASIBLE_SCORE
+        cost_penalty = predicted_cost * cost_penalty_weight
+
+    return (
+        priority - penalty - bandwidth_penalty + quality_bonus
+        - downgrade_penalty - cost_penalty
+    )
 
 
 def match_jobs_to_workers(
@@ -246,6 +349,9 @@ def match_jobs_to_workers(
     master_node: str = "master",
     outcome_log=None,
     memory_aware: bool = True,
+    rate_card=None,
+    runtime_history=None,
+    cost_penalty_weight: float = DEFAULT_COST_PENALTY_WEIGHT,
 ) -> list[tuple[str, str]]:
     """Return (job_id, worker_name) pairs forming the assignment that
     maximizes total score across all pairs simultaneously. Leftover jobs
@@ -275,6 +381,8 @@ def match_jobs_to_workers(
             score = score_pair(
                 job, worker_name, idle_workers[worker_name], topology, master_node,
                 outcome_log=outcome_log, memory_aware=memory_aware,
+                rate_card=rate_card, runtime_history=runtime_history,
+                cost_penalty_weight=cost_penalty_weight,
             )
             cost[i, j] = -score  # linear_sum_assignment minimizes; we want to maximize score
 
