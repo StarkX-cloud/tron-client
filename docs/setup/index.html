@@ -214,8 +214,65 @@ footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-
 .no-js .fb-note{display:block;margin:0;font-size:.88rem;color:var(--dim);line-height:1.5}
 .no-js .fb-note a{color:var(--tron)}
 
+/* ---------- no-JavaScript autoplay ----------
+   Phone file previews (WhatsApp, Mail, Files) run no scripts but do run CSS
+   animations. Every scene carries its finished content as plain HTML, so
+   here CSS alone loops the 8 scenes (6 s each, 48 s loop) and pops each line
+   in. With JavaScript running, .no-js is gone and none of this applies. */
+.ncaps,.npk{display:none}
+.no-js .scene{transition:none;transform:none;pointer-events:none;animation:nj-scene 48s infinite both;animation-delay:calc(var(--i)*6s)}
+.no-js .scene.end{pointer-events:auto}
+.no-js .fade{opacity:1;transform:none;transition:none}
+.no-js .ptr,.no-js .tip{display:none}
+@keyframes nj-scene{0%{opacity:0}1.2%{opacity:1}11.6%{opacity:1}12.5%{opacity:0}100%{opacity:0}}
+.no-js .p1,.no-js .p2,.no-js .p3,.no-js .p4,.no-js .p5,.no-js .p6,.no-js .p7{
+  animation-duration:48s;animation-iteration-count:infinite;animation-fill-mode:both;animation-delay:calc(var(--i)*6s)}
+.no-js .p1{animation-name:nj-p1}.no-js .p2{animation-name:nj-p2}.no-js .p3{animation-name:nj-p3}.no-js .p4{animation-name:nj-p4}
+.no-js .p5{animation-name:nj-p5}.no-js .p6{animation-name:nj-p6}.no-js .p7{animation-name:nj-p7}
+@keyframes nj-p1{0%,0.8%{opacity:0;transform:translateY(6px)}1.7%,12.4%{opacity:1;transform:none}12.5%,100%{opacity:0}}
+@keyframes nj-p2{0%,2.5%{opacity:0;transform:translateY(6px)}3.3%,12.4%{opacity:1;transform:none}12.5%,100%{opacity:0}}
+@keyframes nj-p3{0%,4.2%{opacity:0;transform:translateY(6px)}5%,12.4%{opacity:1;transform:none}12.5%,100%{opacity:0}}
+@keyframes nj-p4{0%,5.8%{opacity:0;transform:translateY(6px)}6.7%,12.4%{opacity:1;transform:none}12.5%,100%{opacity:0}}
+@keyframes nj-p5{0%,7.5%{opacity:0;transform:translateY(6px)}8.3%,12.4%{opacity:1;transform:none}12.5%,100%{opacity:0}}
+@keyframes nj-p6{0%,9.2%{opacity:0;transform:translateY(6px)}10%,12.4%{opacity:1;transform:none}12.5%,100%{opacity:0}}
+@keyframes nj-p7{0%,10.8%{opacity:0;transform:translateY(6px)}11.4%,12.4%{opacity:1;transform:none}12.5%,100%{opacity:0}}
+.term .tl{display:block}
+/* scene 4 (50%–62.5% of the loop): job to TRON, memory check, to the A100, result back */
+.no-js .npk{display:block;position:absolute;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:3px;
+  background:var(--warn);box-shadow:0 0 12px var(--warn);animation:48s linear infinite both}
+.no-js .npk.b4{background:var(--good);box-shadow:0 0 12px var(--good)}
+.no-js .g4{animation-name:nj-go4}.no-js .b4{animation-name:nj-back4}
+@keyframes nj-go4{0%,51.6%{left:13%;top:50%;opacity:0}51.7%{left:13%;top:50%;opacity:1}53.7%,55.8%{left:44%;top:50%;opacity:1}
+  57.5%{left:82%;top:20%;opacity:1}57.6%,100%{left:82%;top:20%;opacity:0}}
+@keyframes nj-back4{0%,59.1%{left:82%;top:20%;opacity:0}59.2%{left:82%;top:20%;opacity:1}60.8%{left:44%;top:50%;opacity:1}
+  62%{left:13%;top:50%;opacity:1}62.1%,100%{left:13%;top:50%;opacity:0}}
+.no-js .n4need{animation:nj-need4 48s infinite both}
+@keyframes nj-need4{0%,53.6%{opacity:0}53.7%,57.9%{opacity:1}58%,100%{opacity:0}}
+.no-js .n4no{animation:nj-no4 48s infinite both}
+@keyframes nj-no4{0%,54.4%{opacity:1;border-color:var(--line)}54.5%,59.5%{opacity:.55;border-color:var(--bad)}59.6%,100%{opacity:1;border-color:var(--line)}}
+.no-js .n4tag{animation:nj-tag4 48s infinite both}
+@keyframes nj-tag4{0%,54.4%{opacity:0}54.5%,59.5%{opacity:1}59.6%,100%{opacity:0}}
+.no-js .n4busy{animation:nj-busy4 48s infinite both}
+@keyframes nj-busy4{0%,57.4%{border-color:var(--line);box-shadow:none}57.5%,59.2%{border-color:var(--good);box-shadow:0 0 18px rgba(63,224,160,.35)}59.3%,100%{border-color:var(--line);box-shadow:none}}
+/* scene 5: a steady stream of jobs to the pool */
+.no-js .l5{animation:2.4s linear infinite both}
+.no-js .l5.m1{animation-name:nj-l5m1}.no-js .l5.m2{animation-name:nj-l5m2;animation-delay:.8s}.no-js .l5.m3{animation-name:nj-l5m3;animation-delay:1.6s}
+@keyframes nj-l5m1{0%{left:44%;top:50%;opacity:1}55%{left:82%;top:20%;opacity:1}56%,100%{left:82%;top:20%;opacity:0}}
+@keyframes nj-l5m2{0%{left:44%;top:50%;opacity:1}55%{left:82%;top:50%;opacity:1}56%,100%{left:82%;top:50%;opacity:0}}
+@keyframes nj-l5m3{0%{left:44%;top:50%;opacity:1}55%{left:82%;top:80%;opacity:1}56%,100%{left:82%;top:80%;opacity:0}}
+/* captions loop with their scenes */
+.no-js .ncaps{display:block;position:relative;min-height:3.4em}
+.ncap{position:absolute;inset:0 0 auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap;opacity:0;animation:nj-scene 48s infinite both;animation-delay:calc(var(--i)*6s)}
+@media (prefers-reduced-motion: reduce){
+  .no-js .scene,.no-js .ncap{animation:none;opacity:0}
+  .no-js .scene[data-s="0"],.no-js .ncap:first-child{opacity:1}
+  .no-js [class*="p"]{animation:none!important}
+}
+
 @media (max-width:720px){
   .stage{aspect-ratio:auto;height:470px;min-height:0}
+  .no-js .ncaps{min-height:5.2em}
+  .ncap{flex-direction:column;align-items:flex-start;gap:6px}
   .scene{padding:12px;flex-direction:column;gap:10px}
   /* in a column, flex-basis is height: let windows size to their content and
      always take the full stage width */
@@ -246,26 +303,26 @@ footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-
     <a class="ghost" href="https://starkx-cloud.github.io/tron-client/">Try the playground →</a>
   </header>
 
-  <div class="stage needs-js" id="stage">
+  <div class="stage" id="stage">
     <!-- 0 · we create the pilot -->
-    <section class="scene" data-s="0">
+    <section class="scene" data-s="0" style="--i:0">
       <div class="win" style="flex:0 1 640px">
         <div class="bar"><i></i><i></i><i></i><span>TRON Console · tron-master-5184.onrender.com/console</span></div>
         <div class="body">
           <div class="tiles">
-            <div class="tile"><b id="s0Pilots">3</b><span>Pilots</span></div>
+            <div class="tile"><b id="s0Pilots">4</b><span>Pilots</span></div>
             <div class="tile"><b>7</b><span>Machines online</span></div>
             <div class="tile"><b>1,284</b><span>Jobs finished</span></div>
           </div>
           <div class="card">
             <div class="h">New pilot</div>
             <div class="frow">
-              <div class="inp" id="s0Name"></div>
-              <div class="inp sm" id="s0Id"></div>
+              <div class="inp" id="s0Name"><span class="p1" style="display:inline-block">Acme AI</span></div>
+              <div class="inp sm" id="s0Id"><span class="p2" style="display:inline-block">acme-ai</span></div>
               <button class="btn tap" id="s0Create" type="button" data-at="3.1">Create pilot</button>
             </div>
           </div>
-          <div class="card created fade" id="s0Card">
+          <div class="card created fade p3" id="s0Card">
             <div class="h">Pilot created · Acme AI</div>
             <div class="keyline">Their key, shown only once <code>9fQxT2Lm…</code></div>
             <div><button class="btn tap" id="s0Copy" type="button" data-at="6.2">Copy welcome message</button></div>
@@ -275,67 +332,67 @@ footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-
     </section>
 
     <!-- 1 · the welcome message -->
-    <section class="scene" data-s="1">
-      <div class="win msg fade" id="s1Msg">
+    <section class="scene" data-s="1" style="--i:1">
+      <div class="win msg fade p1" id="s1Msg">
         <div class="mhead"><span class="av">T</span><div><b>TRON team</b><small>to the Acme AI engineering team</small></div></div>
         <div class="mbody">
-          <p class="fade" data-r="0.5">Your TRON pilot is ready. Your key: <code class="hl">9fQxT2Lm…</code></p>
-          <div class="mstep fade" data-r="1.5"><span class="n">1</span><div><b>Connect the machines you want in your pool</b><code>tron-worker</code></div></div>
-          <div class="mstep fade" data-r="2.4"><span class="n">2</span><div><b>Add one line to your code</b><code>@tron.remote</code></div></div>
-          <div class="mstep fade" data-r="3.3"><span class="n">3</span><div><b>Watch your jobs live</b><code>tron-master-5184.onrender.com/grid/?token=9fQx…</code></div></div>
+          <p class="fade p2" data-r="0.5">Your TRON pilot is ready. Your key: <code class="hl">9fQxT2Lm…</code></p>
+          <div class="mstep fade p3" data-r="1.5"><span class="n">1</span><div><b>Connect the machines you want in your pool</b><code>tron-worker</code></div></div>
+          <div class="mstep fade p4" data-r="2.4"><span class="n">2</span><div><b>Add one line to your code</b><code>@tron.remote</code></div></div>
+          <div class="mstep fade p5" data-r="3.3"><span class="n">3</span><div><b>Watch your jobs live</b><code>tron-master-5184.onrender.com/grid/?token=9fQx…</code></div></div>
         </div>
       </div>
     </section>
 
     <!-- 2 · connect machines -->
-    <section class="scene" data-s="2">
+    <section class="scene" data-s="2" style="--i:2">
       <div class="win tw">
         <div class="bar"><i></i><i></i><i></i><span>Terminal · on one of your machines</span></div>
-        <pre class="term" id="s2Term"></pre>
+        <pre class="term" id="s2Term"><span class="tl p1"><span class="p">$ </span>pip install "tron-client[worker] @ git+https://github.com/StarkX-cloud/tron-client"</span><span class="tl o p2">Collecting tron-client[worker] …</span><span class="tl ok p2">Successfully installed … tron-client-0.1.0</span><span class="tl p3"><span class="p">$ </span>TRON_MASTER_URL=https://tron-master-5184.onrender.com TRON_API_AUTH_TOKEN=9fQxT2Lm… tron-worker</span><span class="tl w p4">[WORKER] Registered worker-3f9a1c2e with TRON master at https://tron-master-5184.onrender.com</span></pre>
       </div>
       <div class="win pool">
         <div class="bar"><i></i><i></i><i></i><span>Your pool · Acme AI</span></div>
         <div class="body" style="gap:8px">
-          <div class="mrow fade" id="s2M1"><span class="dot"></span><b>worker-3f9a1c2e</b><small>A100 · 80 GB</small></div>
-          <div class="pool-note fade" id="s2Note">Same two commands on each machine:</div>
-          <div class="mrow fade" id="s2M2"><span class="dot"></span><b>worker-b81d07e4</b><small>RTX 4090 · 24 GB</small></div>
-          <div class="mrow fade" id="s2M3"><span class="dot"></span><b>worker-5c2e9a10</b><small>CPU · 16 GB</small></div>
+          <div class="mrow fade p4" id="s2M1"><span class="dot"></span><b>worker-3f9a1c2e</b><small>A100 · 80 GB</small></div>
+          <div class="pool-note fade p5" id="s2Note">Same two commands on each machine:</div>
+          <div class="mrow fade p5" id="s2M2"><span class="dot"></span><b>worker-b81d07e4</b><small>RTX 4090 · 24 GB</small></div>
+          <div class="mrow fade p6" id="s2M3"><span class="dot"></span><b>worker-5c2e9a10</b><small>CPU · 16 GB</small></div>
         </div>
       </div>
     </section>
 
     <!-- 3 · add to your code -->
-    <section class="scene" data-s="3">
+    <section class="scene" data-s="3" style="--i:3">
       <div class="win ed">
         <div class="bar"><i></i><i></i><i></i><span>app.py · your code</span></div>
-        <div class="code" id="s3Code"></div>
+        <div class="code" id="s3Code"><div class="ln add p1"><span class="no">1</span><span class="t"><span class="k">import</span> tron</span></div><div class="ln add p1"><span class="no">2</span><span class="t">tron.set_config_url(<span class="s">"https://tron-master-5184.onrender.com"</span>)</span></div><div class="ln add p1"><span class="no">3</span><span class="t">tron.set_auth_token(<span class="s">"9fQxT2Lm…"</span>)</span></div><div class="ln"><span class="no">4</span><span class="t"></span></div><div class="ln add p3"><span class="no">5</span><span class="t"><span class="d">@tron.remote</span>(local_first=False, memory_gb=40)</span></div><div class="ln"><span class="no">6</span><span class="t"><span class="k">def</span> embed(batch):</span></div><div class="ln"><span class="no">7</span><span class="t">    <span class="k">return</span> model.encode(batch)</span></div><div class="ln"><span class="no">8</span><span class="t"></span></div><div class="ln add p5"><span class="no">9</span><span class="t">vectors = embed(docs).get()</span></div></div>
       </div>
     </section>
 
     <!-- 4 · run it -->
-    <section class="scene" data-s="4">
+    <section class="scene" data-s="4" style="--i:4">
       <div class="runcol">
         <div class="win" style="flex:1">
           <div class="bar"><i></i><i></i><i></i><span>What TRON does with one call</span></div>
-          <div class="flow" id="s4Flow"></div>
+          <div class="flow" id="s4Flow"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="13" y1="50" x2="44" y2="50"/><line x1="44" y1="50" x2="82" y2="20"/><line x1="44" y1="50" x2="82" y2="50"/><line x1="44" y1="50" x2="82" y2="80"/></svg><div class="node" style="left:13%;top:50%"><b>your code</b><small>app.py</small></div><div class="node hub" style="left:44%;top:50%">TRON</div><div class="node n4busy" style="left:82%;top:20%"><b>worker-3f9a1c2e</b><small>A100 · 80 GB</small></div><div class="node n4no" style="left:82%;top:50%"><b>worker-b81d07e4</b><small>RTX 4090 · 24 GB</small><span class="tag n4tag">too small</span></div><div class="node n4no" style="left:82%;top:80%"><b>worker-5c2e9a10</b><small>CPU · 16 GB</small><span class="tag n4tag">too small</span></div><div class="need n4need" style="left:44%;top:41%">needs 40 GB</div><i class="npk g4"></i><i class="npk b4"></i></div>
         </div>
-        <pre class="term" id="s4Term"></pre>
+        <pre class="term" id="s4Term"><span class="tl p1"><span class="p">$ </span>python app.py</span><span class="tl ok p7">512 vectors ready  (ran on worker-3f9a1c2e)</span></pre>
       </div>
     </section>
 
     <!-- 5 · the Grid -->
-    <section class="scene" data-s="5">
+    <section class="scene" data-s="5" style="--i:5">
       <div class="win gridwin">
         <div class="bar"><i></i><i></i><i></i><span>TRON Grid · Acme AI only</span></div>
         <div class="gridbody">
-          <div class="flow" id="s5Flow"></div>
-          <div class="log" id="s5Log"></div>
+          <div class="flow" id="s5Flow"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="44" y1="50" x2="82" y2="20"/><line x1="44" y1="50" x2="82" y2="50"/><line x1="44" y1="50" x2="82" y2="80"/></svg><div class="node hub" style="left:44%;top:50%">TRON</div><div class="node busy" style="left:82%;top:20%"><b>worker-3f9a1c2e</b><small>A100 · 80 GB</small></div><div class="node busy" style="left:82%;top:50%"><b>worker-b81d07e4</b><small>RTX 4090 · 24 GB</small></div><div class="node" style="left:82%;top:80%"><b>worker-5c2e9a10</b><small>CPU · 16 GB</small></div><i class="npk l5 m1"></i><i class="npk l5 m2"></i><i class="npk l5 m3"></i></div>
+          <div class="log" id="s5Log"><div class="lh">Finished <b>36</b></div><div class="lr p5"><span class="okk">done</span> job 38 · worker-3f9a</div><div class="lr p4"><span class="okk">done</span> job 37 · worker-b81d</div><div class="lr p3"><span class="okk">done</span> job 36 · worker-5c2e</div><div class="lr p2"><span class="okk">done</span> job 35 · worker-3f9a</div><div class="lr p1"><span class="okk">done</span> job 34 · worker-b81d</div></div>
         </div>
       </div>
     </section>
 
     <!-- 6 · we watch every pilot -->
-    <section class="scene" data-s="6">
+    <section class="scene" data-s="6" style="--i:6">
       <div class="win" style="flex:0 1 760px;position:relative" id="s6Win">
         <div class="bar"><i></i><i></i><i></i><span>TRON Console · Pilots</span></div>
         <div class="body" style="gap:8px">
@@ -346,7 +403,7 @@ footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-
             <div><span class="num" id="s6Done">31</span><small>finished</small></div>
             <div class="acts"><button class="mini" id="s6Det" type="button">Details</button><button class="mini red" id="s6Rev" type="button">Revoke</button></div>
           </div>
-          <div class="det fade" id="s6Detail">
+          <div class="det fade p2" id="s6Detail">
             <div>worker-3f9a1c2e · A100 · online · last seen 2 s ago</div>
             <div>worker-b81d07e4 · RTX 4090 · online · last seen 4 s ago</div>
             <div>worker-5c2e9a10 · CPU · online · last seen 1 s ago</div>
@@ -371,11 +428,11 @@ footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-
     </section>
 
     <!-- 7 · done -->
-    <section class="scene end" data-s="7">
+    <section class="scene end" data-s="7" style="--i:7">
       <h2>That's the whole setup.</h2>
       <p>Your machines, your code, one key. Everything else is TRON's job.</p>
       <div class="row">
-        <button class="big alt" id="replay" type="button">↺ Watch again</button>
+        <button class="big alt needs-js" id="replay" type="button">↺ Watch again</button>
         <a class="big" href="https://starkx-cloud.github.io/tron-client/">Try the playground →</a>
       </div>
     </section>
@@ -383,6 +440,7 @@ footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-
     <div class="ptr" id="ptr"></div>
   </div>
 
+  <div class="ncaps" aria-hidden="true"><div class="ncap" style="--i:0"><span class="who us">TRON team</span><span class="caption">We create your pilot. One click, one private key.</span></div><div class="ncap" style="--i:1"><span class="who us">TRON team</span><span class="caption">You get one message. Your key is already filled in.</span></div><div class="ncap" style="--i:2"><span class="who you">You</span><span class="caption">Run two commands on each machine. It joins your pool.</span></div><div class="ncap" style="--i:3"><span class="who you">You</span><span class="caption">Add a few lines to your code. Nothing else changes.</span></div><div class="ncap" style="--i:4"><span class="who you">You</span><span class="caption">Run it as usual. TRON sends the job to a machine it fits on.</span></div><div class="ncap" style="--i:5"><span class="who you">You</span><span class="caption">Watch every job live on your own Grid.</span></div><div class="ncap" style="--i:6"><span class="who us">TRON team</span><span class="caption">We watch every pilot live, and can switch a key off in one click.</span></div><div class="ncap" style="--i:7"><span class="who you">Done</span><span class="caption">Ask the TRON team for your pilot key.</span></div></div>
   <div class="capbar needs-js"><span class="who us" id="who">TRON team</span><div class="caption" id="caption"></div></div>
   <div class="storybar needs-js">
     <button class="iconbtn" id="play" type="button" aria-label="Pause"></button>
@@ -390,7 +448,7 @@ footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-
     <span class="count" id="count">1 / 7</span>
   </div>
 
-  <p class="fb-note">This preview can't play the animated walkthrough. Open <a href="https://starkx-cloud.github.io/tron-client/setup/">starkx-cloud.github.io/tron-client/setup</a> in a browser to watch it. The steps below are the complete setup.</p>
+  <p class="fb-note">To pause, replay or tap through the steps, open <a href="https://starkx-cloud.github.io/tron-client/setup/">starkx-cloud.github.io/tron-client/setup</a> in a browser.</p>
 
   <section class="manual" aria-label="Setup steps">
     <h2>The steps</h2>
