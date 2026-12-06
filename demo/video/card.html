@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TRON video card</title>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Title and closing cards for the TRON videos (demo/video/render.py renders
+   them frame by frame). Same night palette and type as the playground and
+   setup pages. ?kind=demo|setup&card=intro|outro */
+:root{--ink:#090d1a;--line:#24304f;--text:#e9edf8;--dim:#8a95b6;--tron:#7c9dff;--good:#3fe0a0}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--ink);color:var(--text);font-family:'Inter',system-ui,sans-serif;overflow:hidden}
+.card{position:relative;height:100%;display:flex;flex-direction:column;justify-content:center;gap:22px;padding:0 9%;
+  background:radial-gradient(110% 70% at 25% 20%, #142047 0%, var(--ink) 62%)}
+.dots{position:absolute;inset:0;opacity:.22;
+  background-image:radial-gradient(rgba(124,157,255,.55) 1px, transparent 1.4px);background-size:14px 14px;
+  -webkit-mask-image:radial-gradient(80% 60% at 70% 75%, #000 0%, transparent 70%);mask-image:radial-gradient(80% 60% at 70% 75%, #000 0%, transparent 70%)}
+.brand{font-family:'Sora',sans-serif;font-weight:700;letter-spacing:.16em;font-size:26px}
+.brand i{font-style:normal;color:var(--tron)}
+h1{font-family:'Sora',sans-serif;font-weight:600;font-size:46px;line-height:1.06;margin:0;letter-spacing:-.01em;text-wrap:balance}
+h1 em{font-style:normal;color:var(--tron)}
+.sub{font-size:19px;line-height:1.45;color:var(--dim);margin:0;max-width:22em}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border:1px solid var(--line);background:rgba(15,22,41,.8);border-radius:999px;padding:7px 13px;font-size:14px;color:var(--text)}
+.chip b{color:var(--good);font-weight:600}
+.cta{align-self:flex-start;background:var(--tron);color:#0a0f22;border-radius:14px;padding:14px 20px;font-family:'Sora',sans-serif;font-weight:600;font-size:19px}
+.url{font-size:15px;color:var(--dim);letter-spacing:.01em}
+.note{position:absolute;left:9%;right:9%;bottom:34px;font-size:12px;line-height:1.5;color:#5f6b8f}
+.in{opacity:0;animation:rise .7s cubic-bezier(.2,.8,.2,1) forwards}
+.d1{animation-delay:.15s}.d2{animation-delay:.45s}.d3{animation-delay:.8s}.d4{animation-delay:1.15s}.d5{animation-delay:1.5s}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.line{height:2px;width:0;background:linear-gradient(90deg,var(--tron),transparent);animation:grow 1.4s .5s cubic-bezier(.2,.8,.2,1) forwards}
+@keyframes grow{to{width:62%}}
+</style>
+</head>
+<body>
+<div class="card" id="card"><div class="dots"></div></div>
+<script>
+var q = new URLSearchParams(location.search), kind = q.get('kind') || 'demo', which = q.get('card') || 'intro';
+var C = {
+  demo: {
+    intro: '<div class="brand in d1">TRON<i>.</i></div><div class="line"></div>' +
+      '<h1 class="in d2">Your machines,<br><em>run as one.</em></h1>' +
+      '<p class="sub in d3">TRON places every AI job on a machine it fits, and moves it when a machine dies.</p>',
+    outro: '<div class="brand in d1">TRON<i>.</i></div>' +
+      '<h1 class="in d2">Computing<br><em>without limits.</em></h1>' +
+      '<div class="cta in d3">Request a live interactive demo</div>' +
+      '<div class="url in d4">Put your own machines on the map and watch TRON run them.</div>' +
+      '<div class="note in d5">Simulation that follows TRON’s real scheduling rules. The three-continent scene replays a real run from Dec 3, 2026.</div>'
+  },
+  setup: {
+    intro: '<div class="brand in d1">TRON<i>.</i></div><div class="line"></div>' +
+      '<h1 class="in d2">From pilot key<br>to <em>running jobs.</em></h1>' +
+      '<div class="chips in d3"><span class="chip"><b>1</b> key</span><span class="chip"><b>2</b> commands per machine</span><span class="chip"><b>1</b> line of code</span></div>' +
+      '<p class="sub in d4">How a company joins a TRON pilot.</p>',
+    outro: '<div class="brand in d1">TRON<i>.</i></div>' +
+      '<h1 class="in d2">That’s the<br><em>whole setup.</em></h1>' +
+      '<div class="cta in d3">Request a live interactive demo</div>' +
+      '<div class="url in d4">See it run on your own machines, then get your pilot key.</div>' +
+      '<div class="note in d5">Screens are simplified re-creations. The steps are the real ones a new pilot follows.</div>'
+  }
+};
+document.getElementById('card').insertAdjacentHTML('beforeend', C[kind][which]);
+</script>
+</body>
+</html>

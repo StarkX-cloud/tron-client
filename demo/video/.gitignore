@@ -1,0 +1,3 @@
+# Rendered videos and the renderer's temporary page copies stay out of git.
+*.mp4
+_*_page.html
