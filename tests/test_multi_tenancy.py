@@ -46,6 +46,27 @@ def _register(tc, key, name):
     return tc.post("/register_worker", json={"name": name}, headers=headers)
 
 
+def _worker_token(tc, key, name):
+    resp = _register(tc, key, name)
+    assert resp.status_code == 200
+    return resp.json()["auth_token"]
+
+
+def _next_job(tc, name, worker_token):
+    """/next_job and /complete authenticate the *worker* now (see
+    queue_server.py's _require_worker_auth — before that, either route
+    served anyone who knew a worker's name). A real worker always sends
+    the token it was issued at registration, so these helpers do too."""
+    return tc.get(f"/next_job/{name}", headers={"X-TRON-AUTH": worker_token})
+
+
+def _complete(tc, job_id, worker_token, result):
+    return tc.post(
+        f"/complete/{job_id}", json={"result": result},
+        headers={"X-TRON-AUTH": worker_token},
+    )
+
+
 def test_unconfigured_everything_shares_default_tenant(single_tenant_client):
     tc, qs = single_tenant_client
     reg = _register(tc, None, "w1")
@@ -57,7 +78,7 @@ def test_unconfigured_everything_shares_default_tenant(single_tenant_client):
     job_id = sub.json()["job_id"]
     assert qs.job_store[job_id]["tenant_id"] == qs.DEFAULT_TENANT_ID
 
-    nj = tc.get("/next_job/w1")
+    nj = _next_job(tc, "w1", reg.json()["auth_token"])
     assert nj.json()["job"]["id"] == job_id
 
 
@@ -84,18 +105,23 @@ def test_next_job_never_hands_a_job_to_the_wrong_tenants_worker(multi_tenant_cli
     """The local-fallback path in /next_job (no periodic match cycle run
     yet) — the real vector this whole feature exists to close."""
     tc, _ = multi_tenant_client
-    _register(tc, "key-acme", "acme-w1")
-    _register(tc, "key-globex", "globex-w1")
+    acme_token = _worker_token(tc, "key-acme", "acme-w1")
+    globex_token = _worker_token(tc, "key-globex", "globex-w1")
     sub = _submit(tc, "key-acme")
     job_id = sub.json()["job_id"]
 
     # globex's worker polls first — must NOT see acme's job.
-    nj_globex = tc.get("/next_job/globex-w1")
+    nj_globex = _next_job(tc, "globex-w1", globex_token)
     assert nj_globex.json()["job"] is None
 
     # acme's own worker gets it.
-    nj_acme = tc.get("/next_job/acme-w1")
+    nj_acme = _next_job(tc, "acme-w1", acme_token)
     assert nj_acme.json()["job"]["id"] == job_id
+
+    # And globex's *key* can't stand in for acme's worker token either —
+    # a valid tenant credential is not a licence to drain another
+    # tenant's worker queue.
+    assert _next_job(tc, "acme-w1", "key-globex").status_code == 403
 
 
 def test_match_cycle_never_assigns_across_tenants(multi_tenant_client):
@@ -142,19 +168,19 @@ def test_a_full_two_tenant_run_each_only_sees_its_own_job(multi_tenant_client):
     ever executes its own tenant's job, and each tenant only ever reads
     its own job's result."""
     tc, _ = multi_tenant_client
-    _register(tc, "key-acme", "acme-w1")
-    _register(tc, "key-globex", "globex-w1")
+    acme_token = _worker_token(tc, "key-acme", "acme-w1")
+    globex_token = _worker_token(tc, "key-globex", "globex-w1")
 
     acme_job = _submit(tc, "key-acme").json()["job_id"]
     globex_job = _submit(tc, "key-globex").json()["job_id"]
 
-    acme_next = tc.get("/next_job/acme-w1").json()["job"]
-    globex_next = tc.get("/next_job/globex-w1").json()["job"]
+    acme_next = _next_job(tc, "acme-w1", acme_token).json()["job"]
+    globex_next = _next_job(tc, "globex-w1", globex_token).json()["job"]
     assert acme_next["id"] == acme_job
     assert globex_next["id"] == globex_job
 
-    tc.post(f"/complete/{acme_job}", json={"result": {"status": "ok", "result": "acme done"}})
-    tc.post(f"/complete/{globex_job}", json={"result": {"status": "ok", "result": "globex done"}})
+    _complete(tc, acme_job, acme_token, {"status": "ok", "result": "acme done"})
+    _complete(tc, globex_job, globex_token, {"status": "ok", "result": "globex done"})
 
     acme_result = tc.get(f"/result/{acme_job}", headers={"X-TRON-AUTH": "key-acme"}).json()
     assert acme_result["result"] == {"status": "ok", "result": "acme done"}

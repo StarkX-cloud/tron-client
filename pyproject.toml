@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tron-client"
-version = "0.1.0"
+version = "0.2.0"
 description = "Run Python functions across your own machines with TRON."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,7 +17,13 @@ dependencies = [
 worker = ["psutil>=5.9"]
 
 [project.scripts]
+# `tron-worker` is what install_tron.sh's systemd unit runs, and the one
+# worker implementation in this project — the previous installers each
+# shipped their own heartbeat-only copy instead (see install_tron.sh's
+# header). `tron` was present in 0.1.3 and is kept so an existing
+# install's command doesn't vanish on upgrade.
 tron-worker = "worker:main"
+tron = "tron.cli:main"
 
 [tool.setuptools]
 # tron/sdk.py imports the legacy top-level tron_sdk (which imports job),

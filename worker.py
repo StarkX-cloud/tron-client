@@ -1,6 +1,7 @@
 import hashlib
 import multiprocessing
 import os
+import signal
 import threading
 import time
 import uuid
@@ -78,12 +79,31 @@ gpu_cluster = None
 
 
 def detect_gpu():
-    """Detect GPU hardware via nvidia-smi and register in vGPU cluster if available."""
+    """Detect GPU hardware via nvidia-smi and register in vGPU cluster if available.
+
+    Returns `vram_gb = None` and `cuda_cores = None` when there is no GPU,
+    rather than the `1` and `1024` this used to invent. Those two numbers
+    were not harmless placeholders: `register_worker` reported `vram_gb`
+    as the worker's *total memory capacity*, so every CPU-only worker told
+    the master it had 1GB regardless of the machine — and
+    tron/spine/matcher.py's `memory_fits` is a hard feasibility gate, so
+    any job declaring `required_memory_gb > 1` was permanently
+    unschedulable on every CPU worker in the pool. It didn't fail; it sat
+    in the queue forever next to idle workers, silently (reproduced in
+    writeup/product-readiness-audit.md). `@tron.remote(memory_gb=...)`
+    forwards that field, so the most natural thing a developer could
+    write produced a job that never ran and never errored.
+
+    `cuda_cores = 1024` was the same class of fiction, just cosmetic
+    rather than load-bearing: a machine with no CUDA at all reported a
+    plausible-looking core count to /workers and the Grid.
+    """
     gpu_available = False
     gpu_name = None
-    vram_gb = 1
-    cuda_cores = 1024
-    
+    vram_gb = None
+    cuda_cores = None
+
+
     try:
         output = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
@@ -95,7 +115,14 @@ def detect_gpu():
             gpu_name = first[0].strip()
             vram_gb = max(1, int(float(first[1].split()[0]) / 1024)) if len(first) > 1 else 1
             gpu_available = True
-            cuda_cores = 4096  # Typical NVIDIA GPU core count
+            # Not a measurement: nvidia-smi doesn't report a core count, so
+            # this is a typical-NVIDIA placeholder. Nothing in placement
+            # reads it (tron/spine/matcher.py scores on priority, measured
+            # latency, measured bandwidth and the memory gate) — it only
+            # reaches /workers and the Grid as a display field. Left as a
+            # number because tron/gpu/cluster.py sums it, but it should not
+            # be treated as this GPU's real core count.
+            cuda_cores = 4096
             
             # Register in vGPU cluster if available
             if HAS_VGPU:
@@ -155,6 +182,31 @@ def measure_free_memory_gb(gpu_available: bool) -> float | None:
         return None
 
 
+def measure_total_memory_gb(gpu_available: bool, vram_gb) -> float | None:
+    """This worker's real *total* memory capacity — the static number the
+    master stores at registration and `memory_fits` checks a job's
+    `required_memory_gb` against. GPU VRAM for a GPU worker (that is the
+    memory a GPU job actually has to fit in, and it matches what
+    `measure_free_memory_gb` reports as free), real total system RAM via
+    psutil otherwise.
+
+    The companion to `measure_free_memory_gb`, and the fix for the same
+    class of bug `detect_gpu`'s docstring describes: registration used to
+    report `vram_gb` as capacity unconditionally, which on a CPU-only
+    machine was the hard-coded `1`. Returns None when nothing could be
+    measured (no GPU and no psutil), which the master treats as "not
+    reported" rather than as a capacity of zero — the same "zero/None
+    unless known" rule the latency and bandwidth signals follow.
+    """
+    if gpu_available and vram_gb:
+        return float(vram_gb)
+    try:
+        import psutil
+        return psutil.virtual_memory().total / 1_000_000_000.0
+    except Exception:
+        return None
+
+
 def load_auth_token():
     if AUTH_TOKEN_FILE.exists():
         try:
@@ -177,17 +229,27 @@ def save_auth_token(token):
 
 def register_worker():
     gpu_available, gpu_name, vram_gb, cuda_cores = detect_gpu()
+    # The capacity the master stores and `memory_fits` gates jobs on — a
+    # real measurement now, not `vram_gb` reported unconditionally (which
+    # on a CPU-only machine was the hard-coded 1 that made every
+    # memory-declaring job permanently unschedulable; see detect_gpu's
+    # docstring and measure_total_memory_gb).
+    total_memory_gb = measure_total_memory_gb(gpu_available, vram_gb)
     payload = {
         "name": WORKER_NAME,
         "capabilities": {
             "gpu": gpu_available,
-            "memory_gb": vram_gb,
+            "memory_gb": total_memory_gb,
             "cuda_cores": cuda_cores,
             "location": LOCATION,
         },
+        "memory_gb": total_memory_gb,
         "gpu_name": gpu_name,
         "vram_gb": vram_gb,
         "cuda_cores": cuda_cores,
+        # Not a measurement — the real figure is probed per-heartbeat (see
+        # bandwidth_probe) and recorded in tron/spine/topology.py; this
+        # field is vestigial and placement never reads it.
         "network_bandwidth_gbps": 1.0,
         "location": LOCATION,
         "metadata": {"bootstrap": "tron-node", "runtime": "python"},
@@ -212,6 +274,30 @@ def register_worker():
 _last_measured_latency_ms = None
 _last_measured_bw_down_mbps = None
 _last_measured_bw_up_mbps = None
+
+# Set when the master answers a worker-facing call with "I don't know you":
+# a 404 (not registered -- e.g. the master restarted and lost its in-memory
+# worker registry) or a 401/403 (the cached token isn't valid for this
+# master any more). Until the server started returning real status codes
+# for these, a rejected worker couldn't tell: /heartbeat answered a failed
+# auth check with `return {...}, 403`, which FastAPI serialized as HTTP 200
+# plus a JSON array body, so this process logged "heartbeat ok" and polled
+# a master that would never give it work again -- alive, registered
+# nowhere, and silent about it. main() now re-registers instead.
+_registration_rejected = False
+# Don't hammer /register_worker if the master keeps refusing (a genuinely
+# wrong TRON_API_AUTH_TOKEN, say) -- one attempt per interval, not one per
+# poll.
+REREGISTER_MIN_INTERVAL_SECONDS = float(os.environ.get("TRON_REREGISTER_MIN_INTERVAL_SECONDS", "15"))
+_last_reregister_attempt = 0.0
+
+
+def _note_master_rejection(status_code: int, where: str) -> None:
+    global _registration_rejected
+    if status_code in (401, 403, 404):
+        if not _registration_rejected:
+            print(f"[WORKER] master rejected {where} with HTTP {status_code} — re-registering")
+        _registration_rejected = True
 
 # How many heartbeats between bandwidth probes. A probe moves ~1.25MB, so
 # doing it every heartbeat would be wasteful; latency needs every-heartbeat
@@ -289,12 +375,13 @@ def heartbeat(auth_token, gpu_available: bool = False):
 
     start = time.time()
     try:
-        requests.post(
+        resp = requests.post(
             f"{TRON_MASTER_URL}/heartbeat/{WORKER_NAME}",
             headers={"X-TRON-AUTH": auth_token},
             json=payload,
             timeout=5,
         )
+        _note_master_rejection(resp.status_code, "heartbeat")
         _last_measured_latency_ms = (time.time() - start) * 1000.0
     except Exception:
         pass
@@ -303,6 +390,7 @@ def heartbeat(auth_token, gpu_available: bool = False):
 def fetch_next_job(auth_token):
     try:
         resp = requests.get(f"{TRON_MASTER_URL}/next_job/{WORKER_NAME}", headers={"X-TRON-AUTH": auth_token}, timeout=10)
+        _note_master_rejection(resp.status_code, "next_job")
         resp.raise_for_status()
         data = resp.json()
         return data.get("job")
@@ -323,6 +411,23 @@ def report_complete(auth_token, job_id, result, runtime_seconds):
         print(f"[WORKER] Completed job {job_id}")
     except Exception as exc:
         print(f"[WORKER] Failed to report completion for {job_id}: {exc}")
+
+
+def deregister(auth_token):
+    """Leave the pool on the way out, so this machine stops appearing in
+    /workers and the Grid as hardware that exists. Best-effort by design:
+    a worker that is being killed hard can't be relied on to do this,
+    which is exactly why the master's watchdog exists — this just means
+    an orderly shutdown doesn't leave a phantom behind."""
+    try:
+        requests.post(
+            f"{TRON_MASTER_URL}/deregister/{WORKER_NAME}",
+            headers={"X-TRON-AUTH": auth_token},
+            timeout=5,
+        )
+        print(f"[WORKER] Deregistered {WORKER_NAME}")
+    except Exception as exc:
+        print(f"[WORKER] Deregistration failed (the master's watchdog will notice): {exc}")
 
 
 def execute_job(job):
@@ -417,7 +522,34 @@ def _heartbeat_while_busy(auth_token, gpu_available, stop_event, interval_second
             pass
 
 
+_shutdown_requested = False
+
+
+def _request_shutdown(signum, _frame):
+    """SIGTERM is how a service manager stops this process — systemd sends
+    it on `stop` and on reboot. Without handling it the worker died
+    without deregistering, so an orderly shutdown looked identical to a
+    crash from the master's side.
+
+    SIGBREAK is the Windows equivalent (CTRL_BREAK_EVENT, what a parent
+    process or service wrapper sends there). CPython only installs a
+    handler for SIGINT by default, so without this a CTRL_BREAK killed
+    the process outright and the deregister never ran — which is exactly
+    what a live check of the shutdown path on Windows turned up."""
+    global _shutdown_requested
+    _shutdown_requested = True
+
+
 def main():
+    global _registration_rejected, _last_reregister_attempt
+    for _signal_name in ("SIGTERM", "SIGBREAK"):
+        _sig = getattr(signal, _signal_name, None)
+        if _sig is None:
+            continue  # SIGBREAK is Windows-only; SIGTERM is everywhere else
+        try:
+            signal.signal(_sig, _request_shutdown)
+        except (ValueError, OSError):
+            pass  # not the main thread, or the platform won't allow it
     auth_token = load_auth_token()
     if not auth_token:
         auth_token = register_worker()
@@ -431,6 +563,17 @@ def main():
     idle_ticks = 0
     while True:
         try:
+            if _registration_rejected and (time.time() - _last_reregister_attempt) >= REREGISTER_MIN_INTERVAL_SECONDS:
+                _last_reregister_attempt = time.time()
+                _registration_rejected = False
+                try:
+                    auth_token = register_worker()
+                except Exception as exc:
+                    print(f"[WORKER] re-registration failed: {exc}")
+                    _registration_rejected = True
+                    time.sleep(2)
+                    continue
+
             job = fetch_next_job(auth_token)
             if job:
                 # job["id"] is the real key queue_server.py uses everywhere
@@ -470,10 +613,16 @@ def main():
                 time.sleep(1)
         except KeyboardInterrupt:
             print("[WORKER] Shutting down")
+            deregister(auth_token)
             break
         except Exception as exc:
             print(f"[WORKER] Polling error: {exc}")
             time.sleep(2)
+
+        if _shutdown_requested:
+            print("[WORKER] Shutting down (SIGTERM)")
+            deregister(auth_token)
+            break
 
 
 if __name__ == "__main__":

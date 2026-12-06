@@ -1518,3 +1518,202 @@ technical design behind each phase.
   **Still true:** a CTO can't try TRON without a key from us. There is
   no self-serve signup, and handing out one shared public key would let
   strangers' code run on each other's workers.
+- [x] **(2026-12-05) Product readiness audit, and the four pilot
+  blockers it found — all closed.** Audited the whole repo against one
+  question: could a real company run a pilot on this next week? No, for
+  four specific reasons, three reproduced against the running app rather
+  than inferred. Full evidence in
+  [writeup/product-readiness-audit.md](writeup/product-readiness-audit.md),
+  which also scores the nine original vision capabilities honestly
+  (2 yes, 4 partial, 3 no) and specifies the integration, dashboard,
+  pilot and deployment models that follow from that.
+  - **Blocker 1 — `/next_job` and `/complete` had no access control of
+    any kind.** `GET /next_job/<worker>` with no header returned 200 and
+    the job's cloudpickled `function` payload — the submitter's own code
+    and arguments — and *claimed* the job, so the real worker never got
+    it: silent theft plus a silent stall. `POST /complete/<job_id>` with
+    no header returned 200, and the submitter's `/status` then served the
+    attacker's payload as the genuine result. Both now go through one
+    fail-closed `_require_worker_auth`, checking the random token
+    `/register_worker` already issued every worker unconditionally — so
+    the check is real with no auth configured at all and needed no new
+    settings; `worker.py` had always sent that token and the server
+    simply never looked at it outside `/heartbeat`. `/complete`
+    authenticates by *ownership* (the assigned worker read out of
+    `running_jobs`), and a result for a job no worker holds is a 409 —
+    that is the forgery case and also the stale case, where the watchdog
+    already requeued and the live holder's answer must win. Also closed:
+    `/stream` (any job's live event feed, now tenant-scoped like
+    `/status`), `/create_session`, `/session/{id}`, and
+    `/training/run_demo`, which runs a real training job inside the
+    master process and was therefore an unauthenticated way to burn the
+    control plane's CPU.
+  - **`/heartbeat` was serving auth failures as HTTP 200.** It checked
+    the token but answered with `return {...}, 403` — a Python tuple,
+    which FastAPI serializes as 200 plus a JSON array body. A worker
+    whose token was rejected logged "heartbeat ok" and polled a master
+    that would never give it work again. It raises now, and `worker.py`
+    re-registers on 401/403/404 from either route (rate-limited by
+    `TRON_REREGISTER_MIN_INTERVAL_SECONDS`), which also rescues a worker
+    orphaned by a master restart or a stale cached token. `/next_job`
+    answers 404 rather than `{"job": None}` for an unknown name, so "you
+    are not registered" is distinguishable from "no work right now". And
+    `POST /heartbeat` (the body-alias form) called
+    `heartbeat(worker_name)` with no `request` argument — a TypeError
+    against its own signature — so that route had been answering 500 for
+    every caller it ever had.
+  - **Blocker 2 — the documented installers built a worker that never
+    executed anything.** `install_tron.sh` (the `curl | bash` line in
+    README), `install_tron.py` and `worker_local.py` each wrote their own
+    inlined worker containing `register()` and `heartbeat_loop()` and
+    nothing else: `next_job` 0, `execute_job` 0, `deserialize` 0,
+    `latency_ms` 0, `bandwidth_probe` 0, `free_memory_gb` 0,
+    `JOB_TIMEOUT_SECONDS` 0, `TRON_API_AUTH_TOKEN` 0 occurrences. An
+    onboarded machine registered, reported idle, looked healthy in
+    `/workers` and the Grid, was *assigned* work by the matcher, and
+    never polled for it — queue filling, nothing running, no error
+    anywhere. They sent no API token either, so they could not have
+    registered against a secured server at all. Fixed by having one
+    worker implementation: deleted `worker_local.py` and both inlined
+    copies. `install_tron.sh` builds a venv, installs
+    `tron-client[worker]`, writes a 0600 env file and a systemd unit
+    (`Restart=always`, `KillSignal=SIGTERM`); `install_tron.py` does the
+    same without the service for Windows; both refuse outright if the
+    `tron-worker` entry point doesn't appear rather than falling back to
+    a stub, and both print the two real constraints up front — Python
+    minor versions must match across the pool (cloudpickle serializes
+    raw bytecode) and the per-job guardrails need `fork`, so real
+    workers belong on Linux.
+  - **New: `POST /deregister/{worker_name}`.** There was no way to leave
+    the pool — `workers` only ever grew, so a decommissioned machine
+    stayed in `/workers` and the Grid forever, indistinguishable from a
+    broken one. Authenticated as the worker itself (evicting someone
+    else's machine would be a DoS with extra steps); a job the match
+    step had earmarked goes back on the queue, and anything actually
+    running is left to the watchdog rather than duplicating its logic in
+    a second place. `worker.py` calls it on Ctrl-C and on SIGTERM.
+  - **Blocker 3 — a CPU worker's capacity was fabricated, which silently
+    starved any job that declared memory.** `detect_gpu()` returned a
+    hard-coded `vram_gb = 1` with no GPU and `register_worker()` reported
+    that as *total capacity*; `memory_fits` is a hard gate, so every CPU
+    worker permanently failed any job needing more than 1GB. Reproduced
+    live: two idle workers, `required_memory_gb=4`, the job queued
+    forever with no error and no event. And since
+    `@tron.remote(memory_gb=...)` forwards that field,
+    `@remote(memory_gb=8)` — the most natural line a developer could
+    write — produced a job that never ran and never failed. The feature
+    benchmarked for eliminating infeasible placements was, on CPU
+    hardware, eliminating feasible ones. Capacity is measured now
+    (`measure_total_memory_gb`: real VRAM for a GPU worker, real total
+    system RAM otherwise), `detect_gpu` returns None instead of
+    inventing 1 / 1024, and `/register_worker` stores None rather than
+    substituting 4GB — `memory_fits` already skips the check when it is
+    None, so unknown finally reads as unknown. The `or`-chaining it
+    replaced also swallowed a genuine 0 from a worker honestly reporting
+    it had nothing to offer.
+  - **The silence was the other half, and arguably the worse half** — the
+    scheduler was behaving correctly and an operator had nothing to look
+    at. `matcher.infeasibility_reason()` states the same decision the
+    hard gates make, in words, kept beside the gates so it cannot drift
+    from the rule that rejected the pair. `_run_match_cycle` labels any
+    job that every idle worker in its tenant rejects: a reason on the job
+    and in `job_store` (so `/queue` and `/status` both carry it) plus one
+    `unschedulable` spine event — once per distinct state, not once a
+    second, and cleared the moment a worker that can run it appears. A
+    job merely waiting its turn behind another is untouched: queued is
+    not broken.
+  - **Blocker 4 — a master restart lost the queue and every unpolled
+    result.** `job_queue`, `job_store`, `workers`, `running_jobs` and
+    `pending_assignment` are module-level Python objects, and nothing
+    ever read the event log back at startup, so a redeploy, an OOM or a
+    free-tier spin-down silently dropped all of it; `/status` for a job
+    that existed a minute earlier returned nothing. The log's own
+    docstring already claimed to be "the one that survives a restart and
+    is what recovery/replay reads from" — it delivered replay and audit,
+    not recovery. `_restore_state_from_spine` folds the log (reusing
+    `EventLog.snapshot`, built for the Grid's time-scrubber): a finished
+    job comes back with its real result, read out of the artifact store
+    by the recorded `output_hash`, and a queued/assigned/running one goes
+    back on the queue under its original job_id with its payload re-read
+    by `fn_hash`, so the submitter's existing `MagicFuture` resolves
+    normally. For that to be *schedulable* rather than merely present,
+    `/submit` now records the job's requirements on the `queued` event's
+    metadata — they lived only in memory before — with a
+    `source: "submit"` marker so training-session tasks sharing the log
+    are still replayed by the Grid and never resurrected as jobs.
+    `workers` and `running_jobs` are deliberately not restored: their
+    tokens came from the dead process, and workers re-register
+    themselves now, so the pool reassembles from the machines that
+    actually exist. Idempotent, fail-soft on a corrupt log, and called
+    from `__main__` for the same reason the watchdog is. `render.yaml`
+    states the operational catch: this only means anything where
+    `TRON_SPINE_DIR` is on a disk that survives the restart, and the free
+    plan has none.
+  - **The SDK's three defects.** `@remote`'s `local_first` defaulted to
+    True, so the flagship decorator ran the function in the caller's own
+    process and used TRON only if it raised — the whole orchestration
+    layer bypassed by default. False now; the flag still exists and is
+    still useful for iterating without a server. `tron/client.py`, the
+    transport behind the legacy `@task`, sent no `X-TRON-AUTH` at all, so
+    that path was a 401 against any secured deployment; there is now one
+    definition of that header (`tron.config.auth_headers`) shared by
+    every client path, since having two ideas of it is how one ended up
+    empty. And `@task(gpu=True, memory=16)` collected those hints and
+    dropped them before the wire — forwarded now as `min_memory_gb` and
+    `required_memory_gb`, the same contract `@tron.remote` uses. `@task`
+    no longer defaults `memory_gb` to 1 either: harmless while the value
+    was discarded, wrong now that it reaches a hard gate.
+  - **The suite was order-dependent, and now has a guard.** Three tests
+    failed in a full run and passed in isolation: auth configuration was
+    captured into module-level globals at import and the tests isolated
+    themselves with `importlib.reload`, so a `TRON_*` token still set in
+    `os.environ` when a later test reloaded `queue_server` silently put
+    that test's server behind auth. The tokens and the `TRON_TENANTS`
+    seed are read live now (`_active_tenant_keys`, `_api_auth_token`,
+    `_admin_token`, `_training_auth_token`), so reload stops being
+    load-bearing, and `TENANT_KEYS` holds only the runtime-provisioned
+    tenants. CI gained a second job that runs the whole suite in reverse
+    file order — cheap, deterministic, and it catches exactly this class
+    of bug. Also fixed the one genuine flake: `tron_costtrace`'s tracer
+    timed with `time.monotonic()`, which on Windows resolves to ~15.6ms,
+    so a real 10ms call could record 0.0s latency; `time.perf_counter()`
+    is the right clock for a short interval.
+  - **Verified, not asserted.** Full suite: **479 passed, 5 skipped, 0
+    failed** — and the same 479 in **reverse file order**, which is the
+    point of the new CI job. On top of that,
+    `scripts/verify_pilot_blockers.py` drives a real master process and a
+    real `worker.py` process over real HTTP and checks all four blockers
+    end to end: **17 checks, all passing.** Highlights from that run,
+    against the same machine where every one of these was reproduced
+    failing a day earlier: `/next_job` with no auth → **403**, no payload
+    in the response; a real job still completes (`result=41665416675000`
+    on `verify-w1`); a forged `/complete` on a finished job → **409** and
+    the real result unchanged; a heartbeat with no token → **403**, not a
+    200; the CPU worker registers **`memory_gb=7.87`** and
+    **`cuda_cores=null`** instead of the fabricated 1 and 1024; a job
+    declaring `required_memory_gb=0.4` is scheduled and completes; one
+    declaring 100000GB reports `"verify-w1: job needs 100000GB; this
+    worker's total capacity is 7.8669GB"` on the job and on the spine;
+    and after killing and restarting the master, the finished result and
+    the still-queued job both come back and the worker re-registers
+    itself. Writing that script found one more real gap, now fixed: the
+    worker handled SIGTERM but not SIGBREAK, and CPython installs a
+    handler only for SIGINT, so `CTRL_BREAK_EVENT` — how a parent process
+    stops one on Windows, where the installer is supported — killed it
+    outright and the deregister never ran.
+  - **Still open, and named rather than glossed over:** there is no
+    sandbox (submitted code runs with the worker process's own
+    filesystem and network access — the fork-based timeout and memory cap
+    are a guardrail, not isolation, and are skipped on Windows); jobs are
+    cloudpickled closures, so a container-image-plus-command job type is
+    what would actually remove the Python-lockstep and
+    dependency-matching problems; there is no customer-facing dashboard
+    yet (the Grid is a replay, and `/console` is for us); `/metrics` and
+    training-session spine events remain process-wide; the two
+    unresolved WAN anomalies from 2026-10-27 are still unresolved; and
+    **there is no cost model at all** — no price, no budget, no $/hour,
+    no cost term in `score_pair`. Sections G and H of the audit lay out
+    P1 and P2. The honest line for now: TRON has built the execution
+    layer of an intelligent compute orchestration product, to a high
+    standard, and not yet the economic layer the vision is actually
+    about.

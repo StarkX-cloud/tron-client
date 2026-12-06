@@ -61,7 +61,16 @@ from tron_runtime.global_brain import GlobalDecisionBrain
 # =========================
 # EXECUTION SPINE (Phase 1 + Phase 2)
 # =========================
-from tron.spine import EventLog, ArtifactStore, Task, content_hash, TopologyMap, match_jobs_to_workers
+from tron.spine import (
+    ArtifactStore,
+    EventLog,
+    Task,
+    TaskStatus,
+    TopologyMap,
+    content_hash,
+    infeasibility_reason,
+    match_jobs_to_workers,
+)
 
 # Phase 3 -> Phase 1 wiring: lets /training/run_demo record a real
 # training run into this server's own spine log, so /grid/ can render it.
@@ -187,7 +196,11 @@ training_sessions = TrainingSessionRegistry()
 # header — set via shard_worker.py's --auth-token / RequestsTransport's
 # auth_token. Unset (the local-dev/test default) means no check at all,
 # so existing tests and the loopback example are unaffected.
-TRAINING_AUTH_TOKEN = os.environ.get("TRON_TRAINING_AUTH_TOKEN") or None
+
+
+def _training_auth_token():
+    """Read live, not captured at import — see _active_tenant_keys."""
+    return os.environ.get("TRON_TRAINING_AUTH_TOKEN") or None
 
 # Auth for the core job API: /submit (ships arbitrary cloudpickle code to
 # run on a worker) and /register_worker|/register (admits a new worker
@@ -199,7 +212,11 @@ TRAINING_AUTH_TOKEN = os.environ.get("TRON_TRAINING_AUTH_TOKEN") or None
 # a deployment may want one without the other, e.g. a trusted-internal
 # training pool that still wants to lock down who can submit ad-hoc
 # @tron.remote jobs.
-API_AUTH_TOKEN = os.environ.get("TRON_API_AUTH_TOKEN") or None
+
+
+def _api_auth_token():
+    """Read live, not captured at import — see _active_tenant_keys."""
+    return os.environ.get("TRON_API_AUTH_TOKEN") or None
 
 # Multi-tenant identity: TRON_TENANTS ("key1:acme,key2:other_co") lets
 # several real customers share one TRON deployment while keeping their
@@ -249,10 +266,32 @@ def _read_json(path: Path) -> dict:
     return {}
 
 
-ENV_TENANT_KEYS: dict = _env_tenant_keys()
-TENANT_KEYS: dict = {**ENV_TENANT_KEYS, **_read_json(_TENANTS_FILE)}
+# Tenants created at runtime through POST /admin/tenants, plus whatever
+# a previous process persisted. TRON_TENANTS is deliberately NOT folded
+# in here: it is re-read from the environment on every request by
+# _active_tenant_keys below. Capturing it at import was what made
+# importlib.reload the test suite's isolation mechanism, and therefore
+# made the suite order-dependent -- a token still in os.environ when a
+# later test reloaded this module silently put that test's server behind
+# auth. See writeup/product-readiness-audit.md.
+TENANT_KEYS: dict = _read_json(_TENANTS_FILE)
 # Display name and creation time per tenant_id, for the admin console.
 TENANT_META: dict = _read_json(_TENANT_META_FILE)
+
+
+def _active_tenant_keys() -> dict:
+    """Every key that can authenticate right now: the TRON_TENANTS
+    environment seed, read live, plus the tenants created at runtime.
+
+    Read live on purpose. These used to be captured into a module-level
+    dict at import, which meant the only way to change them in a test was
+    to reload the module -- so the test suite's isolation depended on
+    import order, and a TRON_* token still set in os.environ when a later
+    test reloaded this module silently put that test's server behind auth.
+    Three tests failed that way in a full run and passed in isolation.
+    Runtime-provisioned keys win over an env key of the same name, which
+    is the only case where the two can collide."""
+    return {**_env_tenant_keys(), **TENANT_KEYS}
 
 
 def _persist_tenant_keys() -> None:
@@ -261,7 +300,8 @@ def _persist_tenant_keys() -> None:
     start; writing them here too used to mean a key removed from
     TRON_TENANTS (to revoke it) silently came back from this file."""
     _TENANTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    runtime = {k: v for k, v in TENANT_KEYS.items() if k not in ENV_TENANT_KEYS}
+    env_keys = _env_tenant_keys()
+    runtime = {k: v for k, v in TENANT_KEYS.items() if k not in env_keys}
     _TENANTS_FILE.write_text(json.dumps(runtime))
     _TENANT_META_FILE.write_text(json.dumps(TENANT_META))
 
@@ -299,7 +339,9 @@ def _check_tron_auth_header(request: Request, token: str) -> None:
         raise HTTPException(status_code=401, detail="missing or invalid X-TRON-AUTH token")
 
 
-ADMIN_TOKEN = os.environ.get("TRON_ADMIN_TOKEN") or None
+def _admin_token():
+    """Read live, not captured at import — see _active_tenant_keys."""
+    return os.environ.get("TRON_ADMIN_TOKEN") or None
 
 
 def _require_admin_auth(request: Request) -> None:
@@ -312,18 +354,20 @@ def _require_admin_auth(request: Request) -> None:
     one refuses outright until TRON_ADMIN_TOKEN is actually set, rather
     than silently matching the open-by-default pattern used everywhere
     else here."""
-    if not ADMIN_TOKEN:
+    admin_token = _admin_token()
+    if not admin_token:
         raise HTTPException(status_code=503, detail="TRON_ADMIN_TOKEN is not configured on this server")
-    _check_tron_auth_header(request, ADMIN_TOKEN)
+    _check_tron_auth_header(request, admin_token)
 
 
 def _require_training_auth(request: Request) -> None:
     """FastAPI dependency guarding every /training/session* and
     /training/outcomes route. No-op (open) when TRON_TRAINING_AUTH_TOKEN
     isn't set — the local-dev/test default."""
-    if not TRAINING_AUTH_TOKEN:
+    training_token = _training_auth_token()
+    if not training_token:
         return
-    _check_tron_auth_header(request, TRAINING_AUTH_TOKEN)
+    _check_tron_auth_header(request, training_token)
 
 
 def _require_api_auth(request: Request) -> None:
@@ -334,16 +378,18 @@ def _require_api_auth(request: Request) -> None:
     set, any key not in it is rejected outright, even if it happens to
     equal TRON_API_AUTH_TOKEN — see TENANT_KEYS above for why the two
     forms don't mix."""
-    if TENANT_KEYS:
+    tenant_keys = _active_tenant_keys()
+    if tenant_keys:
         _refuse_if_plain_http(request)
         supplied = request.headers.get("X-TRON-AUTH")
-        if not supplied or supplied not in TENANT_KEYS:
+        if not supplied or supplied not in tenant_keys:
             raise HTTPException(status_code=401, detail="missing or invalid X-TRON-AUTH token")
         return
-    if API_AUTH_TOKEN:
-        _check_tron_auth_header(request, API_AUTH_TOKEN)
+    api_token = _api_auth_token()
+    if api_token:
+        _check_tron_auth_header(request, api_token)
         return
-    if ADMIN_TOKEN:
+    if _admin_token():
         # A server someone is administering (TRON_ADMIN_TOKEN set) with no
         # tenants left -- none created yet, or the last pilot revoked --
         # must stay closed. Falling through to the open dev default here
@@ -361,9 +407,46 @@ def _resolve_tenant(request: Request) -> str:
     single-tenant case — the matching/lookup code below never has to
     special-case "no tenant configured" separately from "exactly one
     tenant" configured."""
-    if not TENANT_KEYS:
+    tenant_keys = _active_tenant_keys()
+    if not tenant_keys:
         return DEFAULT_TENANT_ID
-    return TENANT_KEYS.get(request.headers.get("X-TRON-AUTH"), DEFAULT_TENANT_ID)
+    return tenant_keys.get(request.headers.get("X-TRON-AUTH"), DEFAULT_TENANT_ID)
+
+
+def _require_worker_auth(worker_name: str, request: Request) -> None:
+    """Fail-CLOSED authentication for the worker-facing routes
+    (/heartbeat, /next_job, /complete). Raises 404 for a name this server
+    doesn't know and 403 for a caller who can't prove it is that worker.
+
+    This closes the largest hole a product audit of this server found (see
+    writeup/product-readiness-audit.md): /next_job and /complete had no
+    access control of any kind, so anyone who could reach the master and
+    knew a worker's name could drain the queue — receiving each job's
+    cloudpickled function payload and its arguments, i.e. the submitter's
+    own code — and anyone at all could POST a fabricated result to
+    /complete/{job_id} that the submitter's /status call would then return
+    as genuine. Both were reproduced against the running app, not
+    theorized. Confidentiality and result integrity were each gone for the
+    price of one unauthenticated HTTP request.
+
+    The token this checks is the random one /register_worker issues to
+    every worker unconditionally — including when neither TRON_TENANTS nor
+    TRON_API_AUTH_TOKEN is configured — so this check is real even in a
+    single-tenant local deployment, and it needs no new configuration to
+    start working. worker.py has always sent it on these calls; the server
+    simply never looked at it except on /heartbeat.
+    """
+    _refuse_if_plain_http(request)
+    with lock:
+        worker = workers.get(worker_name)
+        stored_token = None if worker is None else worker.get("auth_token")
+    if worker is None:
+        raise HTTPException(status_code=404, detail="worker not registered")
+    if stored_token:
+        supplied = request.headers.get("X-TRON-AUTH")
+        if not supplied or not hmac.compare_digest(supplied, stored_token):
+            raise HTTPException(status_code=403, detail="invalid worker auth token")
+
 
 # Persisted alongside the spine; each finished training session appends one
 # TrainingOutcome (accuracy delta vs. untrained init, over total local steps).
@@ -455,12 +538,12 @@ def health():
 # SESSIONS
 # =========================
 
-@app.post("/create_session")
+@app.post("/create_session", dependencies=[Depends(_require_api_auth)])
 def create_session():
     session_id = sessions.create_session()
     return {"session_id": session_id}
 
-@app.get("/session/{session_id}")
+@app.get("/session/{session_id}", dependencies=[Depends(_require_api_auth)])
 def get_session(session_id: str):
     return sessions.get(session_id) or {"status": "not_found"}
 
@@ -520,7 +603,7 @@ def admin_overview(request: Request):
     """Every tenant at a glance, for the operator console: their machines,
     jobs and last activity. Never includes any tenant's key."""
     now = time.time()
-    env_ids = set(ENV_TENANT_KEYS.values())
+    env_ids = set(_env_tenant_keys().values())
     with lock:
         tenant_ids = sorted(set(TENANT_KEYS.values()))
         out = []
@@ -565,14 +648,25 @@ def admin_overview(request: Request):
 
 @app.post("/admin/tenants/{tenant_id}/revoke", dependencies=[Depends(_require_admin_auth)])
 def revoke_tenant(tenant_id: str):
-    """End a pilot: its key stops working at once, its machines are dropped
-    from the pool, and anything it still had queued is cancelled."""
+    """End a pilot: its machines are dropped from the pool and anything it
+    still had queued is cancelled.
+
+    A runtime-provisioned key stops working at once. A key that comes from
+    TRON_TENANTS does not — that variable is the deployment's own
+    configuration, read live on every request, so this endpoint cannot
+    retract it. The response says so rather than implying a revocation it
+    didn't perform."""
     with lock:
-        keys = [k for k, v in TENANT_KEYS.items() if v == tenant_id]
+        # Every key that can authenticate as this tenant right now, env
+        # seed included — TENANT_KEYS alone holds only the
+        # runtime-provisioned ones since TRON_TENANTS became a live read
+        # (see _active_tenant_keys), and revoking a pilot has to stop its
+        # key working whichever way it was configured.
+        keys = [k for k, v in _active_tenant_keys().items() if v == tenant_id]
         if not keys:
             raise HTTPException(status_code=404, detail=f"no tenant {tenant_id!r}")
         for k in keys:
-            del TENANT_KEYS[k]
+            TENANT_KEYS.pop(k, None)
         dropped = [n for n, w in workers.items() if w.get("tenant_id") == tenant_id]
         for n in dropped:
             del workers[n]
@@ -585,10 +679,12 @@ def revoke_tenant(tenant_id: str):
         TENANT_META.pop(tenant_id, None)
         _persist_tenant_keys()
     body = {"tenant_id": tenant_id, "workers_removed": len(dropped), "jobs_cancelled": len(cancelled)}
-    if any(k in ENV_TENANT_KEYS for k in keys):
+    if any(k in _env_tenant_keys() for k in keys):
         body["warning"] = (
-            "This tenant is also listed in TRON_TENANTS, so it will come back on the next "
-            "restart unless you remove it there too."
+            "This tenant's key comes from TRON_TENANTS, which is read live from the "
+            "environment on every request — so the key KEEPS WORKING until you remove it "
+            "there and restart. Its workers and queued jobs have been cleared, but it can "
+            "register and submit again immediately."
         )
     return body
 
@@ -604,6 +700,23 @@ def list_tenants():
 # =========================
 # WORKERS
 # =========================
+
+def _reported_capability(worker: dict, field: str):
+    """A capability the registering worker actually reported, or None.
+
+    Checks the top-level field first, then the nested `capabilities` dict
+    (both shapes are in use across worker.py and
+    tron/gpu/worker.py), and returns None when neither carries a usable
+    value — never a made-up default. `or`-chaining was wrong here for a
+    second reason beyond the invented fallback: a genuine 0 is falsy, so
+    a worker honestly reporting "no memory free to offer" would have been
+    overwritten by the default too.
+    """
+    for candidate in (worker.get(field), (worker.get("capabilities") or {}).get(field)):
+        if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+            return candidate
+    return None
+
 
 @app.post("/register_worker", dependencies=[Depends(_require_api_auth)])
 def register_worker(worker: dict, tenant_id: str = Depends(_resolve_tenant)):
@@ -626,8 +739,18 @@ def register_worker(worker: dict, tenant_id: str = Depends(_resolve_tenant)):
             "tenant_id": tenant_id,
             "gpu": worker.get("gpu") or worker.get("capabilities", {}).get("gpu", False),
             "gpu_name": worker.get("gpu_name"),
-            "memory_gb": worker.get("memory_gb") or worker.get("capabilities", {}).get("memory_gb", 4),
-            "cuda_cores": worker.get("cuda_cores") or worker.get("capabilities", {}).get("cuda_cores", 1024),
+            # None, not an invented default, when the worker didn't report
+            # a capacity. These used to fall back to 4GB and 1024 CUDA
+            # cores, which tron/spine/matcher.py's memory_fits then
+            # enforced as if it were a real measurement — a job needing
+            # 8GB was rejected on a machine that had never said how much
+            # memory it has. memory_fits already skips the capacity check
+            # when it is None ("don't gate on what hasn't been measured",
+            # the same rule latency and bandwidth follow), so unknown now
+            # reads as unknown. worker.py measures this for real (see its
+            # measure_total_memory_gb).
+            "memory_gb": _reported_capability(worker, "memory_gb"),
+            "cuda_cores": _reported_capability(worker, "cuda_cores"),
             "location": worker.get("location", "unknown"),
             "load": 0,
             "status": "idle",
@@ -647,6 +770,41 @@ def register(worker: dict, tenant_id: str = Depends(_resolve_tenant)):
     return register_worker(worker, tenant_id)
 
 
+@app.post("/deregister/{worker_name}")
+def deregister(worker_name: str, request: Request):
+    """Remove a worker from the pool on its way out.
+
+    There was no way to do this: `workers` only ever grew. A machine that
+    was decommissioned, rebuilt or simply stopped stayed in /workers and
+    in the Grid forever — the matcher correctly refused to schedule to it
+    (it filters on heartbeat freshness), but every operator-facing view
+    showed phantom hardware, and there was no way to tell a retired
+    worker from a broken one. Six orphaned worker processes from earlier
+    sessions turned up on the audit machine, which is the same gap from
+    the other side.
+
+    Authenticated as the worker itself, same as /heartbeat and /next_job:
+    being able to evict someone else's machine from the pool would be a
+    denial-of-service with extra steps.
+
+    Any job this worker was holding is left to the watchdog rather than
+    requeued here. The watchdog already does exactly this for a worker
+    that goes silent, reading the spine log for tasks it never finished;
+    duplicating that logic in a second place is how the two would come to
+    disagree.
+    """
+    _require_worker_auth(worker_name, request)
+    with lock:
+        workers.pop(worker_name, None)
+        # Hand back anything the match step had earmarked for this worker
+        # but which it never collected, so it isn't stranded in a dict
+        # keyed by a name that no longer exists.
+        orphaned = pending_assignment.pop(worker_name, None)
+        if orphaned is not None:
+            job_queue.append(orphaned)
+    return {"ok": True, "deregistered": worker_name}
+
+
 @app.post("/heartbeat/{worker_name}")
 def heartbeat(worker_name: str, request: Request, payload: dict = None):
     """Worker heartbeat with optional auth validation.
@@ -657,23 +815,21 @@ def heartbeat(worker_name: str, request: Request, payload: dict = None):
     reads; see tron/spine/topology.py and tron_runtime/global_brain.py.
     """
 
-    auth_token = request.headers.get("X-TRON-AUTH")
+    # Fail-closed, and now with a real HTTP status code. This used to
+    # `return {...}, 403` — a Python tuple, which FastAPI serializes as
+    # **HTTP 200 with a JSON array body**. So a worker whose token was
+    # rejected got a 200 back, logged "heartbeat ok", and kept polling
+    # forever without ever learning it was not registered; the only way
+    # to notice was to read the body, which worker.py didn't. Raising
+    # closes that: the status line now says what happened, and worker.py
+    # re-registers on a 403/404 instead of running blind.
+    _require_worker_auth(worker_name, request)
 
     with lock:
-        if worker_name not in workers:
-            return {"alive": False, "error": "worker not registered"}, 404
-
-        worker = workers[worker_name]
-
-        # Fail-closed: if this worker has a token on file, the caller must
-        # present a matching one — omitting the header is not a bypass.
-        # (The prior version only checked `if ... and auth_token`, so a
-        # caller who simply left the header off skipped validation
-        # entirely — silently equivalent to no auth at all.)
-        stored_token = worker.get("auth_token")
-        if stored_token:
-            if not auth_token or not hmac.compare_digest(auth_token, stored_token):
-                return {"alive": False, "error": "invalid auth token"}, 403
+        worker = workers.get(worker_name)
+        if worker is None:
+            # Raced with a deregistration between the auth check and here.
+            raise HTTPException(status_code=404, detail="worker not registered")
 
         worker["last_heartbeat"] = time.time()
         if payload:
@@ -757,11 +913,19 @@ async def probe_sink(request: Request):
 
 
 @app.post("/heartbeat")
-def heartbeat_alias(payload: dict):
+def heartbeat_alias(payload: dict, request: Request):
+    """Compatibility alias that takes the worker name in the body.
+
+    This called `heartbeat(worker_name)` with no `request` argument, which
+    is a TypeError against that function's signature — so this route had
+    been returning a 500 for every caller. Fixed by forwarding both the
+    request (needed for the auth header) and the payload, so the alias
+    behaves exactly like /heartbeat/{worker_name}.
+    """
     worker_name = payload.get("worker_name")
     if not worker_name:
-        return {"alive": False, "error": "missing worker_name"}
-    return heartbeat(worker_name)
+        raise HTTPException(status_code=400, detail="missing worker_name")
+    return heartbeat(worker_name, request, payload)
 
 # =========================
 # SUBMIT JOB
@@ -832,7 +996,32 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
             "tenant_id": tenant_id,
         }
 
-    emit(job_id, "queued", {"fn_hash": fn_artifact.artifact_id, "input_hashes": []})
+    # The scheduling fields go onto the `queued` event's metadata, not just
+    # into the in-memory job dict, because the event log is the only thing
+    # that survives a restart. Without them a restarted master could see
+    # from the log that a job existed and still have no idea what it
+    # required — which tenant owns it, whether it needs a GPU, how much
+    # memory — so it could not legitimately be scheduled again. The
+    # function payload itself is already recoverable: it is a
+    # content-addressed artifact, keyed by this fn_hash. `source` marks the
+    # events that came through /submit, so restore can tell a real job from
+    # a training-session task that shares the same log.
+    emit(job_id, "queued", {
+        "fn_hash": fn_artifact.artifact_id,
+        "input_hashes": [],
+        "metadata": {
+            "source": "submit",
+            "tenant_id": tenant_id,
+            "task_type": enriched_job["task_type"],
+            "priority": enriched_job["priority"],
+            "gpu": enriched_job["gpu"],
+            "memory_gb": enriched_job["memory_gb"],
+            "compute_weight": enriched_job["compute_weight"],
+            "transfer_bytes": enriched_job["transfer_bytes"],
+            "required_memory_gb": enriched_job["required_memory_gb"],
+            "submitted_at": enriched_job["submitted_at"],
+        },
+    })
 
     return {
         "job_id": job_id,
@@ -1037,7 +1226,7 @@ def scheduler_whatif(payload: dict = None, tenant_id: str = Depends(_resolve_ten
     }
 
 
-@app.post("/training/run_demo")
+@app.post("/training/run_demo", dependencies=[Depends(_require_api_auth)])
 def run_training_demo(payload: dict = None):
     """Run the Phase 3 local-SGD demo, recording it into this server's
     own execution spine (see tron/training/spine_integration.py) so
@@ -1294,7 +1483,17 @@ def _claim_job(worker_name: str, job: dict) -> str:
 
 
 @app.get("/next_job/{worker_name}")
-def next_job(worker_name: str):
+def next_job(worker_name: str, request: Request):
+    """Hand this worker its next job.
+
+    Authenticated as of the pilot-blocker fixes: this route handed out the
+    job's `function` payload — the submitter's own cloudpickled code and
+    arguments — to anyone who knew a worker's name, with no credential of
+    any kind. Worse than a read: the job is *claimed* by the call, so a
+    stranger polling this URL both reads the customer's code and stops the
+    real worker from ever running it, silently.
+    """
+    _require_worker_auth(worker_name, request)
 
     claimed_job = None
     scale_state = None
@@ -1397,14 +1596,44 @@ def next_job(worker_name: str):
 # =========================
 
 @app.post("/complete/{job_id}")
-def complete(job_id: str, result: dict):
+def complete(job_id: str, result: dict, request: Request):
+    """Record a finished job's result.
 
+    Authenticated *by ownership* as of the pilot-blocker fixes. This route
+    had no access control at all, so anyone could post any payload for any
+    job id and the submitter's /status call would hand it back as the
+    genuine result — reproduced against the running app. A token alone
+    wouldn't be enough either: the right question is not "is this caller a
+    worker" but "is this caller *the* worker this job was given to," so
+    the owner is read out of `running_jobs` and only that worker's own
+    registration token is accepted.
+
+    A result for a job that no worker currently holds is refused with a
+    409 rather than accepted. That is the forgery case, and it is also the
+    stale case: if the watchdog already requeued this job because its
+    worker went silent, another worker owns it now, and a late result from
+    the presumed-dead one must not overwrite the one that is actually
+    coming. The submitter still gets a real result from the live holder.
+    """
     runtime = 0
     worker_name = None
 
     if isinstance(result, dict) and "result" in result and len(result) == 1:
         # Workers currently wrap payloads as {"result": actual_result}
         result = result["result"]
+
+    with lock:
+        if job_id not in job_store:
+            return {"ok": False}
+        running = running_jobs.get(job_id)
+        owner = None if running is None else running.get("worker")
+
+    if owner is None:
+        raise HTTPException(
+            status_code=409,
+            detail="job is not currently assigned to any worker — nothing to complete",
+        )
+    _require_worker_auth(owner, request)
 
     with lock:
 
@@ -1448,12 +1677,14 @@ def complete(job_id: str, result: dict):
 
 
 @app.post("/complete_job")
-def complete_job(payload: dict):
+def complete_job(payload: dict, request: Request):
+    """Compatibility alias taking the job id in the body. Same ownership
+    authentication as /complete/{job_id} — it forwards to it."""
     job_id = payload.get("job_id")
     result = payload.get("result", {})
     if not job_id:
         return {"ok": False, "error": "missing job_id"}
-    return complete(job_id, result)
+    return complete(job_id, result, request)
 
 # =========================
 # MATCH LOOP (Phase 2b): periodic global assignment
@@ -1526,7 +1757,186 @@ def _run_match_cycle():
                 continue
             job_queue.pop(index)
             pending_assignment[worker_name] = job
+            job.pop("unschedulable_reason", None)
+            if job_id in job_store:
+                job_store[job_id].pop("unschedulable_reason", None)
             load_shaper.reserve(worker_name, job_id, job.get("transfer_bytes", 0))
+
+        # Explain anything the hard gates rejected everywhere. A job that
+        # no worker can run used to sit in the queue indefinitely beside
+        # idle workers with nothing — no error, no event, no field —
+        # saying why; see tron/spine/matcher.py's infeasibility_reason.
+        # Collected under the lock, emitted outside it (emit() takes the
+        # same lock).
+        newly_unschedulable = []
+        for job in job_queue:
+            tenant_workers = workers_by_tenant.get(job.get("tenant_id", DEFAULT_TENANT_ID)) or {}
+            if not tenant_workers:
+                continue
+            reasons = {
+                name: infeasibility_reason(job, name, w, topology)
+                for name, w in tenant_workers.items()
+            }
+            if not all(reasons.values()):
+                # At least one idle worker could take it — it's merely
+                # waiting its turn (or held by the load shaper), which is
+                # not the same thing as unrunnable.
+                job.pop("unschedulable_reason", None)
+                if job["id"] in job_store:
+                    job_store[job["id"]].pop("unschedulable_reason", None)
+                continue
+            summary = "; ".join(f"{name}: {reason}" for name, reason in sorted(reasons.items()))
+            if job.get("unschedulable_reason") == summary:
+                continue  # already reported this exact state; don't re-emit every cycle
+            job["unschedulable_reason"] = summary
+            if job["id"] in job_store:
+                job_store[job["id"]]["unschedulable_reason"] = summary
+            newly_unschedulable.append((job["id"], summary, len(tenant_workers)))
+
+    for job_id, summary, worker_count in newly_unschedulable:
+        emit(job_id, "unschedulable", {"reason": summary, "idle_workers_considered": worker_count})
+
+
+def _restore_state_from_spine() -> dict:
+    """Rebuild the job queue and job store from the durable event log.
+
+    Blocker 4 from writeup/product-readiness-audit.md. job_queue,
+    job_store, workers, running_jobs and pending_assignment are plain
+    module-level Python objects, and nothing ever read the event log back
+    at startup — so a master restart (a redeploy, an OOM, a free-tier
+    spin-down) silently lost every queued job, every job in flight, and
+    every result a submitter hadn't polled yet. /status for a job that
+    existed a minute earlier returned nothing. The log's own docstring
+    already claimed to be "the one that survives a restart and is what
+    recovery/replay reads from"; it delivered replay and audit, not
+    recovery. This is the missing half.
+
+    What comes back:
+
+    - A job that reached completed/failed is restored with its result,
+      read back out of the content-addressed artifact store by the
+      output_hash the log recorded. A submitter polling /status across a
+      restart gets its real answer instead of a 'never heard of it'.
+    - A job that was queued, assigned, running or requeued goes back on
+      the queue to run again, with its function payload re-read from the
+      artifact store by fn_hash and its requirements from the queued
+      event's metadata. Its original job_id is preserved, so the
+      submitter's existing MagicFuture resolves normally.
+
+    What deliberately does not come back: `workers` and `running_jobs`.
+    Every worker's auth token was issued by the process that just died,
+    and worker.py now re-registers when the master answers 404, so the
+    pool reassembles itself from the live machines rather than from a
+    record of machines that may no longer exist. Which means anything
+    that was mid-flight has to run again — at-least-once, the same
+    guarantee the watchdog's requeue path already gives.
+
+    Only tasks whose `queued` event carries `metadata.source == "submit"`
+    are considered, so a distributed-training session's tasks (which
+    share this log) are replayed by the Grid but never resurrected as
+    jobs.
+
+    Called from __main__, not at import. The same reasoning as the
+    watchdog and match threads: importing the ASGI app for a test must
+    not start resurrecting whatever is in the ambient spine directory.
+    """
+    summary = {"completed": 0, "requeued": 0, "unrecoverable": 0}
+    try:
+        tasks = event_log.snapshot()
+    except Exception as exc:  # a corrupt or unreadable log must not stop the server booting
+        print(f"[TRON] could not read the spine log to restore state: {exc}")
+        return summary
+
+    requeued_ids = []
+    for task_id, task in tasks.items():
+        metadata = task.metadata or {}
+        if metadata.get("source") != "submit":
+            continue
+
+        # Idempotent: a job this process already knows about is left alone.
+        # Without this, a restart loop (or any second call) would multiply
+        # the queue — the same work re-derived once per attempt.
+        with lock:
+            if task_id in job_store:
+                continue
+
+        tenant_id = metadata.get("tenant_id", DEFAULT_TENANT_ID)
+        submitted_at = metadata.get("submitted_at", time.time())
+
+        if task.status in (TaskStatus.COMPLETED, TaskStatus.FAILED):
+            entry = {
+                "id": task_id,
+                "status": "completed",
+                "submitted_at": submitted_at,
+                "fn_hash": task.fn_hash,
+                "tenant_id": tenant_id,
+            }
+            if task.output_hash:
+                entry["output_hash"] = task.output_hash
+                try:
+                    entry["result"] = json.loads(artifact_store.get(task.output_hash))
+                except Exception:
+                    # The event says it completed, so report that honestly
+                    # even when the payload itself can't be read back.
+                    entry["result"] = {
+                        "status": "error",
+                        "error": "result artifact missing or unreadable after a master restart",
+                    }
+            with lock:
+                job_store[task_id] = entry
+            summary["completed"] += 1
+            continue
+
+        if not task.fn_hash or not artifact_store.exists(task.fn_hash):
+            summary["unrecoverable"] += 1
+            continue
+        try:
+            function = artifact_store.get(task.fn_hash).decode("utf-8")
+        except Exception:
+            summary["unrecoverable"] += 1
+            continue
+
+        job = {
+            "id": task_id,
+            "tenant_id": tenant_id,
+            "task_type": metadata.get("task_type", "remote"),
+            "prompt": metadata.get("prompt", ""),
+            "priority": int(metadata.get("priority", 1)),
+            "gpu": bool(metadata.get("gpu", False)),
+            "memory_gb": float(metadata.get("memory_gb", 1) or 1),
+            "submitted_at": submitted_at,
+            "function": function,
+            "fn_hash": task.fn_hash,
+            "compute_weight": metadata.get("compute_weight", 1),
+            "transfer_bytes": float(metadata.get("transfer_bytes", 0) or 0),
+            "required_memory_gb": float(metadata.get("required_memory_gb", 0) or 0),
+            "requeue_count": int(metadata.get("requeue_count", 0)),
+        }
+        with lock:
+            job_queue.append(job)
+            job_store[task_id] = {
+                "id": task_id,
+                "status": "queued",
+                "submitted_at": submitted_at,
+                "fn_hash": task.fn_hash,
+                "tenant_id": tenant_id,
+            }
+        summary["requeued"] += 1
+        requeued_ids.append(task_id)
+
+    # Record the resurrection in the log itself, outside the lock (emit
+    # takes it). A task that read RUNNING is genuinely queued again now,
+    # and the log should say so rather than leaving a dangling "started"
+    # as the last word on it.
+    for task_id in requeued_ids:
+        emit(task_id, "requeued", {"reason": "master_restart"})
+
+    if any(summary.values()):
+        print(
+            f"[TRON] restored from the spine log: {summary['requeued']} job(s) requeued, "
+            f"{summary['completed']} finished result(s), {summary['unrecoverable']} unrecoverable"
+        )
+    return summary
 
 
 def _match_loop():
@@ -1607,8 +2017,19 @@ def _watchdog_loop():
 # STREAM
 # =========================
 
-@app.get("/stream/{job_id}")
-async def stream(job_id: str):
+@app.get("/stream/{job_id}", dependencies=[Depends(_require_api_auth)])
+async def stream(job_id: str, tenant_id: str = Depends(_resolve_tenant)):
+    """Server-sent events for one job.
+
+    This was wide open: the live event stream of any job — including its
+    worker names, timings and completion payload hashes — was readable by
+    anyone with the id. It now requires the same tenant key as /status and
+    refuses another tenant's job the same way, by not confirming it
+    exists.
+    """
+    job = job_store.get(job_id)
+    if job is not None and job.get("tenant_id", DEFAULT_TENANT_ID) != tenant_id:
+        raise HTTPException(status_code=404, detail="not_found")
 
     async def generator():
 
@@ -1673,6 +2094,11 @@ if __name__ == "__main__":
     print(f"TRON CORE STARTING on {host}:{port}")
 
     if _USE_FASTAPI:
+        # Before accepting traffic: bring back whatever the previous
+        # process was holding in memory when it stopped. See
+        # _restore_state_from_spine -- a restart used to lose the whole
+        # queue and every unpolled result.
+        _restore_state_from_spine()
         watchdog_thread = threading.Thread(target=_watchdog_loop, daemon=True)
         watchdog_thread.start()
         match_thread = threading.Thread(target=_match_loop, daemon=True)

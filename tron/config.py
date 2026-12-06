@@ -388,6 +388,23 @@ def set_auth_token(token: str) -> None:
     os.environ["TRON_API_AUTH_TOKEN"] = token
 
 
+def auth_headers() -> dict:
+    """The X-TRON-AUTH header for this process, or {} when no key is set.
+
+    One definition, imported by every client path that talks to the
+    master (tron/remote.py, tron/client.py, tron_router/handoff.py), so
+    they cannot drift apart. They did: tron/client.py — the transport
+    behind the legacy @task decorator — sent no header at all, so @task
+    was a 401 against any server with TRON_TENANTS or
+    TRON_API_AUTH_TOKEN configured, i.e. any real deployment.
+
+    Empty when unset, matching /submit's own open-by-default contract for
+    local dev.
+    """
+    token = os.environ.get("TRON_API_AUTH_TOKEN")
+    return {"X-TRON-AUTH": token} if token else {}
+
+
 def add_server(name: str, url: str) -> None:
     """Register a named TRON server."""
     _config.add_server(name, url)
