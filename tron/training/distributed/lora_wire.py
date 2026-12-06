@@ -22,11 +22,32 @@ asserts the final adapter matches tensor-for-tensor.
 from __future__ import annotations
 
 import io
+import threading
 import time
 from typing import Callable, Optional
 
 import torch
 from peft import get_peft_model_state_dict, set_peft_model_state_dict
+
+# Serializes the seed-then-construct step in run_lora_shard below.
+# `torch.manual_seed` and every RNG draw that follows it touch the
+# PROCESS-GLOBAL default generator, so two shards running as threads in one
+# process interleave on it: each one's LoRA initialization then depends on
+# thread timing rather than on its seed.
+#
+# In the real topology this cannot happen — every shard is its own OS
+# process (shard_worker.py), so there is no shared generator. It was found
+# through this project's own test, which drives all shards as threads:
+# test_wire_lora_final_adapter_matches_single_process_tensor_for_tensor
+# passed on Windows and failed on Linux CI, every time, on
+# `lora_A.weight` — the one tensor in the adapter that is randomly
+# initialized. Reproduced locally by injecting a yield point between the
+# seed and the draw, which is all the Linux scheduler was doing for free.
+#
+# Holding this across both calls costs nothing in the multi-process path
+# and makes the function safe to call from threads, which the test does and
+# an in-process shard runner reasonably might.
+_MODEL_INIT_LOCK = threading.Lock()
 
 from ..lora_demo import average_adapter_states, make_lora_model, train_steps
 
@@ -86,8 +107,11 @@ def run_lora_shard(
         poll_interval, max_wait_seconds,
     ))
 
-    torch.manual_seed(seed)
-    model = make_lora_model(base_model_factory(), seed=seed)
+    # Atomic with respect to any other shard in this process — see
+    # _MODEL_INIT_LOCK. Both of these draw from the global RNG.
+    with _MODEL_INIT_LOCK:
+        torch.manual_seed(seed)
+        model = make_lora_model(base_model_factory(), seed=seed)
     optimizer = None
 
     for round_idx in range(num_rounds):

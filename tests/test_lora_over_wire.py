@@ -13,6 +13,7 @@ the logits) so it runs in seconds with no Pythia download.
 """
 import importlib
 import threading
+import time
 import types
 
 import pytest
@@ -248,3 +249,48 @@ def test_create_session_dispatches_on_model_kind_lora(client):
     assert body["model_kind"] == "lora"
     assert body["adapter_bytes"] < body["full_model_bytes"]
     assert qs.training_sessions.get("lora-endpoint").model_kind == "lora"
+
+
+def test_wire_lora_adapter_is_identical_even_when_shard_threads_interleave(client, monkeypatch):
+    """The bit-exactness test above drives every shard as a thread, and
+    `run_lora_shard` seeds the PROCESS-GLOBAL torch RNG and then builds its
+    model from it. Two shards in one process therefore interleaved on that
+    generator, and each one's LoRA initialization came out depending on
+    thread timing rather than on its seed.
+
+    That made the test above pass on Windows and fail on Linux CI, every
+    run, on `lora_A.weight` — the one tensor in the adapter that is
+    randomly initialized. It is invisible to a test that merely happens to
+    get a benign interleaving, which is why this one forces a bad one: a
+    small sleep inside `torch.manual_seed` gives the other thread exactly
+    the window the Linux scheduler was handing it for free. Before
+    `lora_wire._MODEL_INIT_LOCK`, this failed deterministically.
+
+    The real topology runs each shard as its own OS process, so nothing
+    races there — this is about `run_lora_shard` being safe to call from
+    threads, which this suite does and an in-process runner reasonably
+    might.
+    """
+    import tron.training.distributed.lora_wire as lora_wire
+
+    real_manual_seed = torch.manual_seed
+
+    def seed_then_yield(n):
+        out = real_manual_seed(n)
+        time.sleep(0.004)
+        return out
+
+    monkeypatch.setattr(lora_wire.torch, "manual_seed", seed_then_yield)
+
+    tc, qs = client
+    session = _create_wire_session(tc)
+
+    _run_all_lora_shards(tc)
+
+    assert tc.get("/training/session/lora-wire/result").json()["finished"] is True
+
+    got = decode_state_dict(session.final_adapter_bytes())
+    ref_state, _ref = _reference_final_state()
+    assert set(got) == set(ref_state)
+    for k in ref_state:
+        assert torch.equal(got[k], ref_state[k]), k
