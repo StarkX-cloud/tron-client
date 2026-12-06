@@ -18,6 +18,7 @@ Integrated Layers:
 
 # New magic layer
 from .remote import remote
+from . import fit
 from .config import (
     set_config_url,
     set_auth_token,

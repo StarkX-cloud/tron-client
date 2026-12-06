@@ -33,6 +33,7 @@ from __future__ import annotations
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from .fit import FIT_DOWNGRADE_PENALTY, best_fit, is_shrinkable, no_fit_reason
 from .topology import TopologyMap
 
 # A pair that fails a hard constraint (job needs a GPU, worker has none)
@@ -94,7 +95,15 @@ def memory_fits(job: dict, worker_name: str, worker: dict, topology: TopologyMap
       skipped (treated as passing) when nothing has been measured yet —
       the same "don't penalize what hasn't been measured" rule latency and
       bandwidth already follow.
+
+    A "shrinkable" job (one carrying a `memory_by_dtype_gb` precision
+    ladder, see tron/spine/fit.py) fits when *any* of its precisions fits
+    by those same two signals; its ladder supersedes a single
+    `required_memory_gb`.
     """
+    if is_shrinkable(job):
+        return best_fit(job, worker_name, worker, topology) is not None
+
     required_gb = float(job.get("required_memory_gb", 0) or 0)
     if required_gb <= 0:
         return True
@@ -130,6 +139,11 @@ def infeasibility_reason(job: dict, worker_name: str, worker: dict, topology: To
     """
     if job.get("gpu") and not worker.get("gpu"):
         return "job requires a GPU; this worker has none"
+
+    # Same branch as memory_fits, so a shrinkable job no precision of
+    # which fits is labelled, not left starving silently.
+    if is_shrinkable(job):
+        return no_fit_reason(job, worker_name, worker, topology)
 
     required_gb = float(job.get("required_memory_gb", 0) or 0)
     if required_gb > 0:
@@ -214,7 +228,15 @@ def score_pair(
     penalty = 0.0 if latency_ms is None else (latency_ms / 100.0) * weight
     bandwidth_penalty = _transfer_penalty(job, worker_name, topology, master_node)
     quality_bonus = _outcome_quality_bonus(worker_name, outcome_log)
-    return priority - penalty - bandwidth_penalty + quality_bonus
+    # Fit, then place (tron/spine/fit.py): a shrinkable job prefers the
+    # worker that can run it at the highest precision. Zero for every job
+    # without a precision ladder, so no existing placement changes.
+    downgrade_penalty = 0.0
+    if memory_aware and is_shrinkable(job):
+        choice = best_fit(job, worker_name, worker, topology)
+        if choice is not None:
+            downgrade_penalty = choice.steps_down * FIT_DOWNGRADE_PENALTY
+    return priority - penalty - bandwidth_penalty + quality_bonus - downgrade_penalty
 
 
 def match_jobs_to_workers(

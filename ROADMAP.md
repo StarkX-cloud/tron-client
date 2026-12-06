@@ -306,6 +306,26 @@ technical design behind each phase.
     on the *total* log contents instead of filtering by a known id. Fixed
     with a `TRON_SPINE_DIR` env var tests now set to an isolated temp dir.
 
+- [x] **Fit, then place: the efficiency engine meets the scheduler.**
+      A model job now carries a precision ladder (`memory_by_dtype_gb`,
+      estimated from the model name by `@tron.remote(model=...)`), and the
+      matcher picks, per machine, the highest precision that fits before it
+      picks the machine (`tron/spine/fit.py`). The plan travels with the job
+      (`job["fit"]`) and `tron.fit.load_model` loads at exactly that
+      precision through `tron_efficiency`'s loader. Survives a master
+      restart (ladder in the `queued` spine event); a job no precision of
+      which fits says why. Workers can offer part of their memory
+      (`TRON_WORKER_MEMORY_GB`). Evidence in `writeup/fit-then-place.md`:
+      on a 24-machine mixed pool, 8/8 real model sizes runnable vs 6/8 at
+      fixed fp16 (`python -m benchmarks.fit_then_place`); and a real run,
+      real master + two real workers, where pythia-70m was refused at fp16
+      by both machines and then ran at int4 (`Linear4bit`) on the one that
+      could hold it. 19 tests in `tests/test_fit_then_place.py`.
+  - Not yet: offload as a last rung of the ladder (OffloadPolicy exists
+    and was validated on a T4, but isn't in the ladder); a measured
+    per-precision speed factor (none exists, so the plan carries no
+    runtime estimate); GPU-calibrated overhead numbers for the estimator.
+
 ## Known follow-ups (not blocking, tracked here so they aren't lost)
 
 - [x] `tron/gpu/` OpenAI-compatible gateway now has `tron/gpu/README.md`

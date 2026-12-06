@@ -187,6 +187,24 @@ def remote(fn=None, local_first: bool = False, **default_resources):
             if "memory_gb" in resources:
                 submit_payload["required_memory_gb"] = resources["memory_gb"]
 
+            # Fit, then place (tron/fit.py, tron/spine/fit.py): a job that
+            # names its model gets a precision ladder instead of one size,
+            # so the master can pick, per machine, the highest precision
+            # that fits. Only read from the decorator's own arguments,
+            # never popped from call kwargs: a function may well take its
+            # own `model` argument.
+            if default_resources.get("memory_by_dtype_gb"):
+                submit_payload["memory_by_dtype_gb"] = dict(default_resources["memory_by_dtype_gb"])
+            elif default_resources.get("model"):
+                from tron.fit import estimate_memory_by_dtype_gb
+                try:
+                    submit_payload["memory_by_dtype_gb"] = estimate_memory_by_dtype_gb(default_resources["model"])
+                except Exception as exc:  # noqa: BLE001 - submit without a plan rather than fail the call
+                    print(f"[TRON] could not size {default_resources['model']!r} ({exc}); "
+                          "submitting without a precision plan")
+            if default_resources.get("model"):
+                submit_payload["model"] = str(default_resources["model"])
+
             try:
                 r = requests.post(
                     f"{queue_url}/submit",
