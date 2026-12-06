@@ -149,7 +149,35 @@ def detect_gpu():
     return gpu_available, gpu_name, vram_gb, cuda_cores
 
 
+def offered_memory_cap_gb() -> float | None:
+    """TRON_WORKER_MEMORY_GB: the most memory this machine offers to TRON,
+    in GB, or None for "all of it". For machines that also do other work
+    (a laptop, a shared server): the master plans and places jobs as if
+    the machine had only this much. It is a scheduling promise, not an
+    OS-level limit on the job itself (TRON_JOB_MEMORY_LIMIT_MB is that,
+    on Linux)."""
+    raw = os.environ.get("TRON_WORKER_MEMORY_GB")
+    if not raw:
+        return None
+    try:
+        cap = float(raw)
+    except ValueError:
+        return None
+    return cap if cap > 0 else None
+
+
+def _capped(gb):
+    cap = offered_memory_cap_gb()
+    if cap is None:
+        return gb
+    return cap if gb is None else min(gb, cap)
+
+
 def measure_free_memory_gb(gpu_available: bool) -> float | None:
+    return _capped(_measure_free_memory_gb(gpu_available))
+
+
+def _measure_free_memory_gb(gpu_available: bool) -> float | None:
     """Real currently-available memory on this worker: free GPU VRAM via
     `nvidia-smi` if a GPU is present, else free system RAM via `psutil`.
     Mirrors `detect_gpu`'s nvidia-smi pattern and `bandwidth_probe`'s "a
@@ -183,6 +211,10 @@ def measure_free_memory_gb(gpu_available: bool) -> float | None:
 
 
 def measure_total_memory_gb(gpu_available: bool, vram_gb) -> float | None:
+    return _capped(_measure_total_memory_gb(gpu_available, vram_gb))
+
+
+def _measure_total_memory_gb(gpu_available: bool, vram_gb) -> float | None:
     """This worker's real *total* memory capacity — the static number the
     master stores at registration and `memory_fits` checks a job's
     `required_memory_gb` against. GPU VRAM for a GPU worker (that is the
@@ -430,7 +462,45 @@ def deregister(auth_token):
         print(f"[WORKER] Deregistration failed (the master's watchdog will notice): {exc}")
 
 
+class _planned_fit_env:
+    """Expose the master's fit-then-place plan (job["fit"], see
+    tron/spine/fit.py) to the job's own code as TRON_FIT_DTYPE /
+    TRON_FIT_MEMORY_GB for the duration of the job, then restore the
+    environment. Set before the job's subprocess is forked, so the child
+    inherits it; tron.fit.load_model reads it."""
+
+    KEYS = ("TRON_FIT_DTYPE", "TRON_FIT_MEMORY_GB")
+
+    def __init__(self, job):
+        fit = job.get("fit") if isinstance(job, dict) else None
+        self.values = {}
+        if isinstance(fit, dict) and fit.get("dtype"):
+            self.values["TRON_FIT_DTYPE"] = str(fit["dtype"])
+            if fit.get("memory_gb") is not None:
+                self.values["TRON_FIT_MEMORY_GB"] = str(fit["memory_gb"])
+
+    def __enter__(self):
+        self.saved = {k: os.environ.get(k) for k in self.KEYS}
+        for k in self.KEYS:
+            os.environ.pop(k, None)
+        os.environ.update(self.values)
+        return self
+
+    def __exit__(self, *exc):
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        return False
+
+
 def execute_job(job):
+    with _planned_fit_env(job):
+        return _execute_job(job)
+
+
+def _execute_job(job):
     # Every job queue_server.py's /submit accepts carries a real
     # cloudpickle-serialized (func, args, kwargs) in "function" --
     # /submit rejects a submission without one. This was previously
