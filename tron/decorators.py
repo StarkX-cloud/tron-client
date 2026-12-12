@@ -14,9 +14,24 @@ class TaskWrapper:
         self.dependencies = []
 
     def submit(self, *args, **kwargs):
-        """Submit task to queue."""
+        """Submit task to queue.
+
+        The resource hints collected by @task (gpu / memory_gb / priority)
+        are forwarded now. They used to be stored on this wrapper and
+        then dropped — `submit(payload)` took the function and nothing
+        else — so `@task(gpu=True, memory=16)` produced a job the
+        scheduler saw as having no GPU requirement and no memory
+        requirement at all.
+        """
         payload = serialize((self.fn, args, kwargs))
-        self.job_id = submit(payload)
+        resources = dict(self.resources)
+        self.job_id = submit(
+            payload,
+            gpu=bool(resources.pop("gpu", False)),
+            memory_gb=resources.pop("memory_gb", None),
+            priority=resources.pop("priority", 1),
+            **resources,
+        )
         print(f"[TASK SUBMITTED] {self.job_id}")
         return self
 
@@ -97,16 +112,19 @@ def task(fn=None, gpu=False, memory=None, memory_gb=None, priority=1, **kwargs):
     # Memory parameter can be passed as either 'memory' or 'memory_gb'
     if memory is not None and memory_gb is None:
         memory_gb = memory
-    if memory_gb is None:
-        memory_gb = 1
-    
-    # Store resource hints for later use
+
+    # Store resource hints for later use. memory_gb stays absent when the
+    # caller never mentioned memory — it used to be defaulted to 1 here,
+    # which was harmless while submit() discarded it and would not be now
+    # that it reaches required_memory_gb, the hard feasibility gate: every
+    # job would carry a 1GB requirement nobody asked for.
     resources = {
         "gpu": gpu,
-        "memory_gb": memory_gb,
         "priority": priority,
         **kwargs
     }
+    if memory_gb is not None:
+        resources["memory_gb"] = memory_gb
     
     def decorator(func):
         wrapper = TaskWrapper(func, resources)

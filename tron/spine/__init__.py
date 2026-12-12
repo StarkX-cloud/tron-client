@@ -16,7 +16,7 @@ from .model import Artifact, Event, Task, TaskStatus, content_hash
 from .store import ArtifactStore
 from .log import EventLog
 from .topology import TopologyMap
-from .matcher import match_jobs_to_workers, score_pair
+from .matcher import infeasibility_reason, match_jobs_to_workers, score_pair
 
 __all__ = [
     "Artifact",
@@ -28,5 +28,6 @@ __all__ = [
     "EventLog",
     "TopologyMap",
     "match_jobs_to_workers",
+    "infeasibility_reason",
     "score_pair",
 ]

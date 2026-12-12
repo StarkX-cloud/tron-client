@@ -70,9 +70,16 @@ def test_queue_and_history_are_tenant_scoped(two_tenants):
 
 
 def test_running_and_active_jobs_are_tenant_scoped(two_tenants):
-    tc, _, acme_job, globex_job, h = two_tenants
-    tc.get("/next_job/acme-w1")
-    tc.get("/next_job/globex-w1")
+    tc, qs, acme_job, globex_job, h = two_tenants
+    # /next_job authenticates the worker now (queue_server.py's
+    # _require_worker_auth), so claim each job as the worker it belongs
+    # to, with the token registration issued it.
+    def claim(name):
+        token = qs.workers[name]["auth_token"]
+        return tc.get(f"/next_job/{name}", headers={"X-TRON-AUTH": token})
+
+    assert claim("acme-w1").status_code == 200
+    assert claim("globex-w1").status_code == 200
 
     acme_running = tc.get("/running", headers=h("key-acme")).json()
     assert acme_job in acme_running and globex_job not in acme_running

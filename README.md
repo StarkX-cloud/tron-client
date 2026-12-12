@@ -103,18 +103,38 @@ docker compose up --build
 
 ## Worker bootstrap
 
+One worker implementation (`worker.py`), installed by both of these. The
+installers used to inline their own heartbeat-only copy instead, which
+registered, looked healthy in `/workers` and the Grid, was assigned work
+by the matcher, and executed none of it — see
+[writeup/product-readiness-audit.md](writeup/product-readiness-audit.md),
+Blocker 2.
+
 ```bash
-# Linux / macOS
+# Linux — installs a venv, the real worker, and a systemd unit
 curl -fsSL https://raw.githubusercontent.com/starkgenex-alt/TRON/main/install_tron.sh \
-  | TRON_MASTER_URL=http://127.0.0.1:9000 START_WORKER=true bash
+  | sudo bash -s -- --master https://your-master --token "$TRON_API_KEY" --name gpu-box-01
 ```
 
 ```powershell
-# Windows
-$env:TRON_MASTER_URL='http://127.0.0.1:9000'
-$env:START_WORKER='true'
-python install_tron.py
+# Windows / anywhere without systemd (nothing restarts it for you)
+python install_tron.py --master https://your-master --token $env:TRON_API_KEY --name box-01 --start
 ```
+
+Two real constraints the installers will tell you about, up front:
+
+- **Every worker must run the same Python minor version as the processes
+  submitting to it.** Jobs travel as cloudpickled closures and cloudpickle
+  pickles raw bytecode, which is not portable across CPython minor
+  versions — a 3.11 submitter against a 3.12 worker fails with
+  `SystemError: error return without exception set`.
+- **Workers belong on Linux.** `worker.py`'s per-job wall-clock timeout
+  and memory cap run the job in a forked child; Windows has no `fork`, so
+  there the job runs unguarded in-process.
+
+Stop a worker with `systemctl stop tron-worker` (or Ctrl-C): it
+deregisters itself, so the machine stops appearing in `/workers` as
+hardware that exists.
 
 ## Compute Efficiency Engine (v0.1)
 

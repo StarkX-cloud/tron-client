@@ -3,14 +3,14 @@ name: Python Tests
 on:
   push:
     branches:
-      - main
-      - 'feature/**'
+      - '**'
   pull_request:
     branches:
       - main
 
 jobs:
   test:
+    name: Full suite
     runs-on: ubuntu-latest
 
     steps:
@@ -30,3 +30,35 @@ jobs:
       - name: Run pytest
         run: |
           python -m pytest -q
+
+  order-independence:
+    name: Suite in reverse file order
+    # The suite was order-dependent: three tests failed in a full run and
+    # passed in isolation, because auth configuration was captured into
+    # module-level globals at import and the tests isolated themselves
+    # with importlib.reload — so a TRON_* token still set in os.environ
+    # when a later test reloaded queue_server silently put that test's
+    # server behind auth. The config is read live now
+    # (queue_server.py's _active_tenant_keys and friends), and this job
+    # is the guard that keeps it that way: the same tests, in the
+    # opposite order, must still pass. Cheap, deterministic, and it
+    # catches exactly the class of bug that got through before.
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+          python -m pip install -r requirements-training.txt
+
+      - name: Run pytest, reverse file order
+        run: |
+          python -m pytest -q $(ls -r tests/test_*.py)
