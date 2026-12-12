@@ -103,7 +103,9 @@ def remote(fn=None, local_first: bool = False, **default_resources):
             # Extract call-time execution hints
             execution_kwargs = {}
             for key in list(kwargs.keys()):
-                if key in ["local_only", "remote_only", "gpu", "memory_gb", "priority"]:
+                if key in ["local_only", "remote_only", "gpu", "memory_gb", "priority",
+                           "max_cost_usd", "allowed_sites", "denied_sites",
+                           "allowed_countries", "denied_providers", "denied_workers"]:
                     execution_kwargs[key] = kwargs.pop(key)
 
             # Merge decorator defaults with call-time execution hints
@@ -186,6 +188,17 @@ def remote(fn=None, local_first: bool = False, **default_resources):
             # just a nudge.
             if "memory_gb" in resources:
                 submit_payload["required_memory_gb"] = resources["memory_gb"]
+
+            # A declared budget (tron/spine/cost.py) and placement
+            # constraints (tron/spine/placement.py) existed on the master
+            # before either reached this decorator — forwarded the same
+            # way memory_gb is: only when the caller actually set one, so
+            # a call that never mentions them submits exactly as before.
+            if "max_cost_usd" in resources:
+                submit_payload["max_cost_usd"] = resources["max_cost_usd"]
+            for key in ("allowed_sites", "denied_sites", "allowed_countries", "denied_providers", "denied_workers"):
+                if resources.get(key):
+                    submit_payload[key] = list(resources[key])
 
             # Fit, then place (tron/fit.py, tron/spine/fit.py): a job that
             # names its model gets a precision ladder instead of one size,

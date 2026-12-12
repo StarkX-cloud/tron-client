@@ -78,6 +78,7 @@ from tron.spine import (
     match_jobs_to_workers,
     precision_ladder,
     sanitize_memory_by_dtype,
+    sanitize_str_list,
 )
 from tron.spine.cost import DEFAULT_COST_PENALTY_WEIGHT
 
@@ -569,6 +570,13 @@ running_jobs = {}
 # can't do this.
 pending_assignment = {}
 
+# /verify: original completed job_id -> the replica job_id submitted to
+# check it. In-memory only, deliberately not persisted to the spine —
+# unlike a real job, losing an in-flight verification request on restart
+# is an acceptable gap (the caller just calls /verify again), not a
+# correctness bug the way losing a real job would be.
+verification_jobs = {}
+
 event_bus = defaultdict(list)
 
 HEARTBEAT_TIMEOUT_SECONDS = 20.0
@@ -912,6 +920,13 @@ def register_worker(worker: dict, tenant_id: str = Depends(_resolve_tenant)):
             "memory_gb": _reported_capability(worker, "memory_gb"),
             "cuda_cores": _reported_capability(worker, "cuda_cores"),
             "location": worker.get("location", "unknown"),
+            # Self-reported, None (not guessed) unless the worker says —
+            # tron/spine/placement.py's site/provider/residency constraints
+            # read these. "location" above is a free-text display label
+            # ("Newark", "self-hosted"); these two are the machine-readable
+            # axes a job can actually restrict placement against.
+            "country": worker.get("country") if isinstance(worker.get("country"), str) and worker.get("country").strip() else None,
+            "provider": worker.get("provider") if isinstance(worker.get("provider"), str) and worker.get("provider").strip() else None,
             "load": 0,
             "status": "idle",
             "last_heartbeat": time.time()
@@ -1091,8 +1106,12 @@ def heartbeat_alias(payload: dict, request: Request):
 # SUBMIT JOB
 # =========================
 
-@app.post("/submit", dependencies=[Depends(_require_api_auth)])
-def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
+def _submit_job(job: dict, tenant_id: str) -> dict:
+    """What `/submit` does, pulled out so `/verify` (below) can submit a
+    verification replica through the *exact* same path a real submitter
+    uses — never a second, hand-rolled copy of this logic that could
+    silently drift from it. Returns `{"job_id": ...}` or `{"error": ...}`,
+    the same shape the route itself returns."""
 
     job_id = str(uuid.uuid4())
 
@@ -1136,6 +1155,24 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
         # actually be predicted for a given machine -- a job is never
         # refused because an *unknown* cost might exceed a budget.
         "max_cost_usd": float(job.get("max_cost_usd", 0) or 0),
+        # Placement constraints (tron/spine/placement.py): where this job
+        # is *allowed* to run, independent of whether it fits. Each
+        # defaults to [] (no restriction declared), the same "zero unless
+        # known" contract as every field above — every pre-existing job
+        # places exactly as before. allowed_countries is the one
+        # deliberate exception, documented in placement.py: it fails
+        # CLOSED against a worker that hasn't reported a country, because
+        # an unproven residency claim is not the same as a satisfied one.
+        "allowed_sites": sanitize_str_list(job.get("allowed_sites")),
+        "denied_sites": sanitize_str_list(job.get("denied_sites")),
+        "allowed_countries": sanitize_str_list(job.get("allowed_countries")),
+        "denied_providers": sanitize_str_list(job.get("denied_providers")),
+        # Exact machine name(s) this job must not run on. /verify below is
+        # the reason this exists: a verification replica of an already-run
+        # job declares the original worker here, so the matcher is
+        # structurally prevented from "verifying" a result by running it
+        # on the same machine again.
+        "denied_workers": sanitize_str_list(job.get("denied_workers")),
         "model": str(job.get("model") or "")[:200],
         # How many times _watchdog_loop has already requeued this job
         # after a dead worker was holding it. Without this a job whose
@@ -1195,6 +1232,11 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
             "required_memory_gb": enriched_job["required_memory_gb"],
             "memory_by_dtype_gb": enriched_job["memory_by_dtype_gb"],
             "max_cost_usd": enriched_job["max_cost_usd"],
+            "allowed_sites": enriched_job["allowed_sites"],
+            "denied_sites": enriched_job["denied_sites"],
+            "allowed_countries": enriched_job["allowed_countries"],
+            "denied_providers": enriched_job["denied_providers"],
+            "denied_workers": enriched_job["denied_workers"],
             "model": enriched_job["model"],
             "submitted_at": enriched_job["submitted_at"],
         },
@@ -1204,6 +1246,11 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
         "job_id": job_id,
         "status": "queued"
     }
+
+
+@app.post("/submit", dependencies=[Depends(_require_api_auth)])
+def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
+    return _submit_job(job, tenant_id)
 
 # =========================
 # METRICS
@@ -1902,6 +1949,10 @@ def complete(job_id: str, result: dict, request: Request):
             "result": result,
             "runtime": runtime,
             "output_hash": output_artifact.artifact_id,
+            # Who actually ran it — not retained anywhere else once
+            # running_jobs[job_id] is deleted below. /verify reads this to
+            # know which machine a replica must specifically avoid.
+            "worker": worker_name,
         })
 
         if worker_name:
@@ -2002,6 +2053,87 @@ def complete_job(payload: dict, request: Request):
     if not job_id:
         return {"ok": False, "error": "missing job_id"}
     return complete(job_id, result, request)
+
+
+@app.post("/verify/{job_id}", dependencies=[Depends(_require_api_auth)])
+def verify(job_id: str, tenant_id: str = Depends(_resolve_tenant)):
+    """Is this already-completed job's result corroborated by a second,
+    independent machine?
+
+    This is the real, closeable half of the problem Gensyn's own founder
+    named as the hard one in decentralized compute: "the hard problem is
+    not finding GPUs; the hard problem is trusting their output." TRON
+    cannot make a stranger's machine honest. What it can do, because every
+    result already flows through the same content-addressed artifact
+    store everything else here does, is run the identical, unmodified
+    work again on a *different* machine and say whether the two machines
+    agree bit-for-bit — which is the actual question a submitter who
+    doesn't trust the fleet is asking.
+
+    Idempotent: the first call submits the real replica job (through
+    `_submit_job`, the exact path a normal submission takes — not a
+    second, hand-written copy of it); every call after that, until the
+    replica finishes, reports the same pending state instead of
+    submitting another one. Scoped to the same tenant as the original job
+    throughout — a verification replica never crosses the tenant boundary
+    /submit itself enforces, and its `denied_workers` is how it is kept
+    off the very machine being checked.
+    """
+    original = _job_for_tenant(job_id, tenant_id)
+    if original.get("status") == "not_found":
+        raise HTTPException(status_code=404, detail="job not found")
+    if original.get("status") != "completed":
+        return {"status": "not_yet_completed", "job_status": original.get("status")}
+
+    original_worker = original.get("worker")
+    fn_hash = original.get("fn_hash")
+    if not original_worker or not fn_hash:
+        # A job finished before this field existed (restored from an old
+        # spine log, say) — nothing to meaningfully exclude or re-run.
+        return {"status": "cannot_verify", "reason": "no recorded worker or function for this job"}
+
+    replica_id = verification_jobs.get(job_id)
+    if replica_id is None:
+        try:
+            function_payload = artifact_store.get(fn_hash).decode("utf-8")
+        except Exception as exc:  # noqa: BLE001 — report, don't 500
+            return {"status": "cannot_verify", "reason": f"original function payload unavailable: {exc}"}
+        submitted = _submit_job({
+            "function": function_payload,
+            "priority": 5,
+            "denied_workers": [original_worker],
+        }, tenant_id)
+        if "job_id" not in submitted:
+            return {"status": "cannot_verify", "reason": submitted.get("error", "replica submission failed")}
+        replica_id = submitted["job_id"]
+        verification_jobs[job_id] = replica_id
+        emit(job_id, "verification_started", {"replica_job_id": replica_id, "original_worker": original_worker})
+
+    replica = job_store.get(replica_id, {})
+    if replica.get("status") != "completed":
+        return {
+            "status": "verifying",
+            "replica_job_id": replica_id,
+            "replica_status": replica.get("status", "unknown"),
+        }
+
+    agree = replica.get("output_hash") == original.get("output_hash")
+    verdict = {
+        "status": "verified" if agree else "disagreement",
+        "agree": agree,
+        "original_worker": original_worker,
+        "replica_worker": replica.get("worker"),
+        "original_output_hash": original.get("output_hash"),
+        "replica_output_hash": replica.get("output_hash"),
+    }
+    # Recorded on the original job (not the replica) so a later /status
+    # call on the id the submitter already has shows the verdict too,
+    # and emitted onto the spine either way — a disagreement especially
+    # must be visible to an operator, not just returned once to whoever
+    # happened to call /verify.
+    job_store[job_id]["verification"] = verdict
+    emit(job_id, "verified" if agree else "verification_mismatch", verdict)
+    return verdict
 
 # =========================
 # MATCH LOOP (Phase 2b): periodic global assignment
@@ -2236,6 +2368,11 @@ def _restore_state_from_spine() -> dict:
             "required_memory_gb": float(metadata.get("required_memory_gb", 0) or 0),
             "memory_by_dtype_gb": sanitize_memory_by_dtype(metadata.get("memory_by_dtype_gb")),
             "max_cost_usd": float(metadata.get("max_cost_usd", 0) or 0),
+            "allowed_sites": sanitize_str_list(metadata.get("allowed_sites")),
+            "denied_sites": sanitize_str_list(metadata.get("denied_sites")),
+            "allowed_countries": sanitize_str_list(metadata.get("allowed_countries")),
+            "denied_providers": sanitize_str_list(metadata.get("denied_providers")),
+            "denied_workers": sanitize_str_list(metadata.get("denied_workers")),
             "model": str(metadata.get("model") or "")[:200],
             "requeue_count": int(metadata.get("requeue_count", 0)),
         }

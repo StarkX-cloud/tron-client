@@ -35,6 +35,7 @@ from scipy.optimize import linear_sum_assignment
 
 from .cost import DEFAULT_COST_PENALTY_WEIGHT
 from .fit import FIT_DOWNGRADE_PENALTY, best_fit, is_shrinkable, no_fit_reason
+from .placement import placement_denial_reason
 from .topology import TopologyMap
 
 # A pair that fails a hard constraint (job needs a GPU, worker has none)
@@ -178,6 +179,13 @@ def infeasibility_reason(job: dict, worker_name: str, worker: dict, topology: To
     if job.get("gpu") and not worker.get("gpu"):
         return "job requires a GPU; this worker has none"
 
+    # Site/provider/residency constraints (tron/spine/placement.py),
+    # checked before capacity: a worker a job isn't even allowed to touch
+    # shouldn't be described in terms of what it could hold.
+    placement_reason = placement_denial_reason(job, worker, worker_name)
+    if placement_reason is not None:
+        return placement_reason
+
     # Same branch as memory_fits, so a shrinkable job no precision of
     # which fits is labelled, not left starving silently. Note the
     # structure: a shrinkable job that DOES fit falls through to the
@@ -266,8 +274,10 @@ def score_pair(
             - fit_steps_down * FIT_DOWNGRADE_PENALTY     # precision given up, see fit.py
             - predicted_cost_usd * cost_penalty_weight   # what running it here will cost
 
-    unless `memory_fits` rules the pair out entirely, in which case this
-    returns INFEASIBLE_SCORE the same way a missing GPU does.
+    unless `memory_fits` rules the pair out entirely, or the pair is
+    blocked by a placement constraint (tron/spine/placement.py — a site,
+    provider, or data-residency restriction the job declared), in which
+    case this returns INFEASIBLE_SCORE the same way a missing GPU does.
 
     `outcome_log` is optional (a tron.orchestrator.outcomes.OutcomeLog) —
     omit it and this scores exactly as it did before outcome feedback
@@ -300,6 +310,13 @@ def score_pair(
     gets the real check unless a caller deliberately asks not to.
     """
     if job.get("gpu") and not worker.get("gpu"):
+        return INFEASIBLE_SCORE
+
+    # Same order as infeasibility_reason: a placement constraint (site,
+    # provider, data residency — tron/spine/placement.py) is checked
+    # before capacity, so the two functions can never disagree about
+    # which gate actually rejected a pair.
+    if placement_denial_reason(job, worker, worker_name) is not None:
         return INFEASIBLE_SCORE
 
     if memory_aware and not memory_fits(job, worker_name, worker, topology):
