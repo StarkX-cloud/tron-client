@@ -17,6 +17,7 @@ from .store import ArtifactStore
 from .log import EventLog
 from .topology import TopologyMap
 from .matcher import infeasibility_reason, match_jobs_to_workers, score_pair
+from .fit import FitChoice, best_fit, is_shrinkable, precision_ladder, sanitize_memory_by_dtype
 
 __all__ = [
     "Artifact",
@@ -30,4 +31,9 @@ __all__ = [
     "match_jobs_to_workers",
     "infeasibility_reason",
     "score_pair",
+    "FitChoice",
+    "best_fit",
+    "is_shrinkable",
+    "precision_ladder",
+    "sanitize_memory_by_dtype",
 ]

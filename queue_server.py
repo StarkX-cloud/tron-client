@@ -67,9 +67,13 @@ from tron.spine import (
     Task,
     TaskStatus,
     TopologyMap,
+    best_fit,
     content_hash,
     infeasibility_reason,
+    is_shrinkable,
     match_jobs_to_workers,
+    precision_ladder,
+    sanitize_memory_by_dtype,
 )
 
 # Phase 3 -> Phase 1 wiring: lets /training/run_demo record a real
@@ -964,6 +968,13 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
         # pre-existing placement decision is unaffected until a caller
         # actually sets this.
         "required_memory_gb": float(job.get("required_memory_gb", 0) or 0),
+        # Fit, then place (tron/spine/fit.py): what this job needs at each
+        # precision it can run at, e.g. {"fp16": 15.2, "int8": 8.0}. When
+        # present the matcher picks, per worker, the highest precision that
+        # fits, instead of checking one fixed size. {} (the default) leaves
+        # placement exactly as before. `model` is informational only.
+        "memory_by_dtype_gb": sanitize_memory_by_dtype(job.get("memory_by_dtype_gb")),
+        "model": str(job.get("model") or "")[:200],
         # How many times _watchdog_loop has already requeued this job
         # after a dead worker was holding it. Without this a job whose
         # every assigned worker dies in turn would requeue forever,
@@ -994,6 +1005,7 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
             "submitted_at": time.time(),
             "fn_hash": fn_artifact.artifact_id,
             "tenant_id": tenant_id,
+            "model": enriched_job["model"] or None,
         }
 
     # The scheduling fields go onto the `queued` event's metadata, not just
@@ -1019,6 +1031,8 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
             "compute_weight": enriched_job["compute_weight"],
             "transfer_bytes": enriched_job["transfer_bytes"],
             "required_memory_gb": enriched_job["required_memory_gb"],
+            "memory_by_dtype_gb": enriched_job["memory_by_dtype_gb"],
+            "model": enriched_job["model"],
             "submitted_at": enriched_job["submitted_at"],
         },
     })
@@ -1469,6 +1483,22 @@ def _claim_job(worker_name: str, job: dict) -> str:
     specific worker — caller must already hold `lock`. Returns job_id."""
     job_id = job["id"]
     job_store[job_id]["status"] = "running"
+    # Fit, then place: both hand-out paths (the match cycle and /next_job's
+    # own fallback) end here, so this is the one place the chosen precision
+    # is fixed. It rides on the job to the worker, which exposes it to the
+    # job's code (tron.fit.load_model). memory_fits already guaranteed some
+    # precision fits this worker; if free memory changed in between, fall
+    # back to the smallest precision rather than send no plan at all.
+    job.pop("fit", None)
+    if is_shrinkable(job):
+        choice = best_fit(job, worker_name, workers[worker_name], topology)
+        if choice is not None:
+            job["fit"] = choice.to_dict()
+        else:
+            dtype, gb = precision_ladder(job)[-1]
+            job["fit"] = {"dtype": dtype, "memory_gb": gb, "steps_down": len(precision_ladder(job)) - 1,
+                          "note": "no precision passed the fit check at claim time; using the smallest"}
+        job_store[job_id]["fit"] = dict(job["fit"])
     workers[worker_name]["status"] = "busy"
     workers[worker_name]["load"] += job.get("memory_gb", 1)
     running_jobs[job_id] = {
@@ -1584,6 +1614,7 @@ def next_job(worker_name: str, request: Request):
         "swarm_state": scale_state,
         "score": best_score,
         "source": "matched" if scale_state is None else "local",
+        "fit": claimed_job.get("fit"),
     })
 
     return {
@@ -1910,6 +1941,8 @@ def _restore_state_from_spine() -> dict:
             "compute_weight": metadata.get("compute_weight", 1),
             "transfer_bytes": float(metadata.get("transfer_bytes", 0) or 0),
             "required_memory_gb": float(metadata.get("required_memory_gb", 0) or 0),
+            "memory_by_dtype_gb": sanitize_memory_by_dtype(metadata.get("memory_by_dtype_gb")),
+            "model": str(metadata.get("model") or "")[:200],
             "requeue_count": int(metadata.get("requeue_count", 0)),
         }
         with lock:
