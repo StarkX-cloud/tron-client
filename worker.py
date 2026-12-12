@@ -73,6 +73,12 @@ WORKER_NAME = os.environ.get("TRON_WORKER_NAME", f"worker-{uuid.uuid4().hex[:8]}
 _default_auth_token_file = Path.home() / f".tron_worker_auth_{hashlib.sha256((TRON_MASTER_URL + WORKER_NAME).encode()).hexdigest()[:16]}.json"
 AUTH_TOKEN_FILE = Path(os.environ.get("TRON_AUTH_TOKEN_FILE", _default_auth_token_file))
 LOCATION = os.environ.get("TRON_LOCATION", "self-hosted")
+# Machine-readable placement axes (tron/spine/placement.py) — distinct
+# from LOCATION above, which is a free-text display label. None (not
+# guessed) unless the operator sets it: queue_server.py's
+# /register_worker already turns a blank string into None the same way.
+COUNTRY = os.environ.get("TRON_COUNTRY", "")
+PROVIDER = os.environ.get("TRON_PROVIDER", "")
 
 # GPU cluster instance for this worker
 gpu_cluster = None
@@ -284,6 +290,8 @@ def register_worker():
         # field is vestigial and placement never reads it.
         "network_bandwidth_gbps": 1.0,
         "location": LOCATION,
+        "country": COUNTRY,
+        "provider": PROVIDER,
         "metadata": {"bootstrap": "tron-node", "runtime": "python"},
     }
     api_auth_token = os.environ.get("TRON_API_AUTH_TOKEN")

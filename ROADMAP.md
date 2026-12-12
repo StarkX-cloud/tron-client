@@ -326,6 +326,61 @@ technical design behind each phase.
     per-precision speed factor (none exists, so the plan carries no
     runtime estimate); GPU-calibrated overhead numbers for the estimator.
 
+- [x] **Placement constraints: where a job is *allowed* to run, not just
+      where it fits.** `tron/spine/placement.py` adds four declarable
+      constraints (`allowed_sites`/`denied_sites`, `allowed_countries`,
+      `denied_providers`, `denied_workers`), checked as hard gates in
+      `score_pair` and explained in words by `infeasibility_reason`,
+      exactly like `memory_fits` before it. One deliberate exception to
+      this codebase's "zero unless known" convention, spelled out in the
+      module: `allowed_countries` fails CLOSED against a worker that
+      hasn't reported a country, because an unproven residency claim must
+      never read as a satisfied one — this is the real mechanism Nigeria's
+      in-country hosting policy or a hospital network like Owkin's
+      actually needs, not just a label. Survives a master restart (in the
+      `queued` spine event, same as every other constraint); reachable
+      from `@tron.remote(...)` kwargs. Worker registration gained
+      `country`/`provider` (self-reported, `None` unless set —
+      `TRON_COUNTRY`/`TRON_PROVIDER` on the worker), distinct from the
+      existing free-text `location` label.
+  - Found and fixed while wiring this in: `/next_job`'s own per-worker
+    fallback scorer (`tron_runtime/global_brain.py`) checked
+    `memory_fits` but not this new gate — a second, separate code path a
+    job can reach, which would have made a residency promise silently
+    bypassable. Fixed; pinned by
+    `test_the_next_job_fallback_path_also_respects_placement`. Left
+    *not* fixed, flagged rather than ignored: that same fallback path
+    also doesn't check the cost-model's budget gate either — a
+    pre-existing gap, less dangerous than residency being skippable, but
+    real.
+  - 26 tests in `tests/test_placement_constraints.py`, including a real
+    cross-tenant test confirming a verification replica (next item)
+    never reaches another tenant's workers.
+
+- [x] **Result verification: a real second opinion for machines you don't
+      control.** `POST /verify/{job_id}` on an already-completed job
+      submits the identical function as a new job (`denied_workers=[the
+      original worker]`, so the matcher structurally cannot place it back
+      on the same machine) through `_submit_job` — the exact path a real
+      submission takes, not a parallel copy of it — and compares the two
+      runs' content-addressed output hashes once the replica completes.
+      Idempotent while pending; the verdict lands on the *original* job's
+      `/status` and on the spine (`verified` / `verification_mismatch`),
+      so a disagreement is visible to an operator, not just returned once
+      to whoever called `/verify`. This is a direct answer to what
+      Gensyn's own founder named as decentralized compute's actual hard
+      problem: not finding GPUs, trusting their output.
+  - Proven end to end against the real endpoints: agreement, a genuine
+    disagreement (not averaged away), the replica refusing to land on
+    the original worker even when it is the only idle one, idempotency,
+    and tenant isolation — `tests/test_placement_constraints.py`.
+  - Not yet: a disagreement doesn't yet feed a worker's trust/track
+    record (`tron/orchestrator/outcomes.py`'s `OutcomeLog` is scoped to
+    training-run outcomes specifically — adapter/module semantics that
+    don't fit a generic job result, so this was deliberately not forced
+    into it); no sampling policy (verify every job vs. a fraction); no
+    N-way replication beyond 2.
+
 ## Known follow-ups (not blocking, tracked here so they aren't lost)
 
 - [x] `tron/gpu/` OpenAI-compatible gateway now has `tron/gpu/README.md`

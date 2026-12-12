@@ -23,6 +23,7 @@ from typing import Optional
 
 from tron.spine import TopologyMap
 from tron.spine.matcher import INFEASIBLE_SCORE, _transfer_penalty, memory_fits
+from tron.spine.placement import placement_denial_reason
 
 
 class GlobalDecisionBrain:
@@ -44,6 +45,21 @@ class GlobalDecisionBrain:
         # to one that will, so this DOES need to live here, not just in the
         # matcher's cross-worker assignment.
         worker = workers.get(worker_name, {}) if isinstance(workers, dict) else {}
+
+        # Same reasoning as memory_fits just above, and not optional: a
+        # site/provider/residency constraint (tron/spine/placement.py) is
+        # a correctness gate, not a scoring preference, and this fallback
+        # path is a REAL way for a job to reach a worker — the matcher's
+        # own queued event log documents jobs it never got to before a
+        # worker's own poll claimed them. Found while wiring this feature:
+        # this file checked memory_fits but not the matcher's cost-budget
+        # gate either, which is a pre-existing gap this change does not
+        # fix (threading rate_card/runtime_history into this class is a
+        # separate change) — left as a known issue rather than silently
+        # left alone, since a budget being skippable here is a real gap,
+        # just a less dangerous one than residency being skippable.
+        if placement_denial_reason(job, worker, worker_name) is not None:
+            return {"score": INFEASIBLE_SCORE, "latency_ms": None}
         if not memory_fits(job, worker_name, worker, self.topology):
             return {"score": INFEASIBLE_SCORE, "latency_ms": None}
 
