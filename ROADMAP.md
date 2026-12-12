@@ -1737,3 +1737,117 @@ technical design behind each phase.
     layer of an intelligent compute orchestration product, to a high
     standard, and not yet the economic layer the vision is actually
     about.
+- [x] **(2026-12-06) The cost model — capability 3 is no longer a flat
+  no.** The product audit scored nine capabilities against the original
+  vision and "it can make economic decisions using real execution
+  constraints" was the only one scored a flat **no**, because it did not
+  exist: no price, no budget, no $/hour, no cost term in `score_pair`,
+  and `grep -rni "autopilot"` over the whole repo returning nothing.
+  `tron_costtrace` priced a caller's *LLM API* traffic from a
+  hand-maintained table with zero coupling to the scheduler. Full
+  write-up in [writeup/cost-model.md](writeup/cost-model.md), whose
+  "What this is not" section matters more than the rest.
+  - **`tron/spine/cost.py`, three facts kept separate because they are
+    three different kinds of thing.** `RateCard`: what a machine costs
+    per hour, **declared by the operator** — not measured, not
+    discovered, not read from a cloud billing API. `TRON_WORKER_RATES`
+    read live from the environment (same treatment as `TRON_TENANTS`),
+    plus `POST`/`GET /admin/worker_rates` persisted next to the spine.
+    Admin-guarded and never self-reported by the worker: what a machine
+    costs is a fact about someone's billing arrangement, not something
+    the process running on it can observe, and a worker that could price
+    itself could make itself look cheap to attract other people's work.
+    `RuntimeHistory`: how long this exact work has really taken, keyed on
+    `(fn_hash, worker, plan)` — the content-addressed hash means the same
+    function *and* the same arguments, so runtime is answerable from
+    history with no feature engineering or guessing about what resembles
+    what. `CalibrationLog`: predicted vs actual, one row per placement.
+  - **The one invariant everything is built around: unknown cost must
+    never read as zero.** An undeclared rate is `None`, not `0.0`; a
+    prediction for never-seen work is `None`, not `0` seconds; a cost
+    exists only when both are known, and `None` propagates. Not
+    fastidiousness — if an undeclared rate read as 0, every unpriced
+    machine would look free and therefore optimal, and TRON would
+    systematically route work to exactly the machines nobody had told it
+    anything about. An unpriced machine is left *out* of the cost
+    comparison rather than winning it, and scores precisely as it did
+    before any of this existed. A declared `0` is kept distinct and
+    honoured: "this box costs me nothing" is real information about
+    already-owned hardware. A negative rate is refused outright, since it
+    would turn the penalty into a bonus and make "cheapest feasible" mean
+    "most expensive".
+  - **The decision, in `score_pair`:** a new
+    `- predicted_cost_usd * COST_PENALTY_WEIGHT` term, and a new hard
+    gate — a job declaring `max_cost_usd` is INFEASIBLE on a machine
+    predicted to cost more than that. A budget is a constraint, not a
+    preference, so it sits with the GPU and memory gates rather than in
+    the score where a high enough priority could buy past it (pinned: a
+    job with `priority=1_000_000` and a $0.50 budget is still refused on
+    a $1.00 machine). And `infeasibility_reason` gained the matching
+    branch in the same change, so a job nobody can afford says so on the
+    job, in `/status` and on the spine instead of queueing silently —
+    the same silence failure the audit found for memory, applied to
+    money.
+  - **Inert until opted into.** The cost term is exactly zero until an
+    operator declares a rate AND real history exists, so adding it cannot
+    perturb a placement in a deployment that hasn't configured anything.
+    Every pre-existing pinned decision is byte-identical. Same "zero
+    unless known" contract the latency, bandwidth and outcome terms
+    follow. The budget gate likewise never fires on an unknown cost:
+    refusing a placement because a cost *might* be too high would make a
+    job unschedulable exactly where there is no evidence against it.
+  - **Composes with fit-then-place rather than competing with it.** Fit
+    chooses *how* the work runs on a machine; cost prices *that* way of
+    running it there, with the runtime prediction keyed on the chosen
+    precision — int8 and fp16 are genuinely different speeds for one
+    `fn_hash`, and the fallback chain never crosses plans, since that
+    would answer a different question and would get worse as more data
+    arrived. Found and fixed a structural trap while wiring this: the fit
+    branch in `infeasibility_reason` returned early for a job that fits,
+    which would have skipped the budget gate for exactly the jobs the fit
+    work was built for. Pinned by a regression test.
+  - **`COST_PENALTY_WEIGHT` defaults to a round 1.0** — one point per
+    dollar, so a dollar weighs the same as a second of transfer or 100ms
+    of RTT on a unit-weight job. Whether that trade is right depends
+    entirely on what an operator values, which is why it is
+    `TRON_COST_PENALTY_WEIGHT` and why the default is round rather than
+    tuned: there is no calibration data for it, and a precise-looking
+    weight would be pretending otherwise. `0.0` is a real setting —
+    record costs, don't act on them.
+  - **`GET /cost/calibration`** reports coverage before error, scoped to
+    the caller's own tenant (one tenant's accuracy comes from its own
+    runtimes; an unscoped report would leak both that other tenants exist
+    and how long their work takes). A mean error over three predictions
+    is noise wearing a decimal point, so the first thing a reader sees is
+    how many placements had a prediction at all — `0.0` on day one, with
+    a note saying why. Mean absolute and mean signed error are reported
+    separately, because a predictor 10s high half the time and 10s low
+    the rest has the same absolute error as one always 10s high, and only
+    the second is fixable by adjusting the estimate.
+  - **Deliberately not built, and still not to be claimed:** no learning
+    from the cost data (the calibration log is a scoreboard, not a
+    feedback loop — self-correcting the predictor before anyone has seen
+    whether it is biased would be building the second thing first); no
+    cost/latency *policy* beyond one global weight; no fleet- or
+    tenant-level spend cap, which is the first thing a finance owner will
+    ask for; no cold-start estimate for unseen work, and deliberately no
+    invented per-precision slowdown factor (the only measured number this
+    project has is CPU int8 2.6x slower than fp32 on pythia-70m — one
+    point on one machine, not a basis for a coefficient); the model is
+    linear in wall-clock seconds and models nothing else — no startup,
+    idle, egress, storage, electricity or committed-use discounts; and
+    **no measured savings whatsoever.** The tests prove the mechanism
+    places cheaper work on cheaper machines and enforces a budget; they
+    prove nothing about economics in the wild. The audit's dashboard spec
+    still omits a cost panel for v1 for exactly this reason. **"Economic
+    Autopilot" still describes something that has not been built.**
+  - 85 new tests: `tests/test_cost_model.py` (25, the model),
+    `tests/test_cost_model_server.py` (17, the wiring),
+    `tests/test_cost_aware_placement.py` (18, the decision), plus the
+    existing suite unchanged. Capability 3 moves from **no** to
+    **partial**, and capability 6 from partial to partial-improved: every
+    placement with a prediction is now scored against reality and the
+    error is readable, but nothing consumes it yet. The remaining
+    distance is policy and learning, not plumbing — and audit item 17's
+    load-bearing word is "evaluation", which the calibration log now
+    produces the data for.

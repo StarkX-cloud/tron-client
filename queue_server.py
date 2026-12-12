@@ -63,7 +63,11 @@ from tron_runtime.global_brain import GlobalDecisionBrain
 # =========================
 from tron.spine import (
     ArtifactStore,
+    CalibrationLog,
+    CalibrationRecord,
     EventLog,
+    RateCard,
+    RuntimeHistory,
     Task,
     TaskStatus,
     TopologyMap,
@@ -75,6 +79,7 @@ from tron.spine import (
     precision_ladder,
     sanitize_memory_by_dtype,
 )
+from tron.spine.cost import DEFAULT_COST_PENALTY_WEIGHT
 
 # Phase 3 -> Phase 1 wiring: lets /training/run_demo record a real
 # training run into this server's own spine log, so /grid/ can render it.
@@ -281,6 +286,76 @@ def _read_json(path: Path) -> dict:
 TENANT_KEYS: dict = _read_json(_TENANTS_FILE)
 # Display name and creation time per tenant_id, for the admin console.
 TENANT_META: dict = _read_json(_TENANT_META_FILE)
+
+# =========================
+# COST MODEL (see tron/spine/cost.py)
+# =========================
+# What a machine costs per hour is DECLARED by the operator, never
+# measured, discovered or inferred from a cloud API — and an undeclared
+# machine's rate stays None rather than 0, so unknown cost never reads as
+# free. TRON_WORKER_RATES ("gpu-box-01:1.20,cpu-box:0.05") is read live
+# from the environment on every lookup, the same way TRON_TENANTS is and
+# for the same reason (see _active_tenant_keys); rates set at runtime
+# through POST /admin/worker_rates are kept in WORKER_RATES and persisted
+# next to the spine so they survive a restart.
+_RATES_FILE = _SPINE_DIR / "worker_rates.json"
+
+
+def _env_worker_rates() -> dict:
+    """$/hour per worker from TRON_WORKER_RATES. A malformed entry is
+    skipped rather than guessed at — a mis-parsed rate would silently
+    misprice real placement decisions, which is worse than not having
+    one."""
+    rates: dict = {}
+    for pair in (os.environ.get("TRON_WORKER_RATES") or "").split(","):
+        pair = pair.strip()
+        if not pair:
+            continue
+        name, _, raw_rate = pair.rpartition(":")
+        if not name:
+            continue
+        try:
+            rate = float(raw_rate)
+        except ValueError:
+            continue
+        if rate >= 0:
+            rates[name] = rate
+    return rates
+
+
+WORKER_RATES: dict = {k: float(v) for k, v in _read_json(_RATES_FILE).items()}
+
+
+def _persist_worker_rates() -> None:
+    """Caller must already hold `lock`. Only runtime-set rates are written;
+    TRON_WORKER_RATES is re-read from the environment on every lookup, so
+    writing those here too would let a rate removed from the variable come
+    back from this file."""
+    _RATES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    env_rates = _env_worker_rates()
+    runtime = {k: v for k, v in WORKER_RATES.items() if k not in env_rates}
+    _RATES_FILE.write_text(json.dumps(runtime))
+
+
+def _rate_card() -> RateCard:
+    """A RateCard over every rate in effect right now: the environment
+    seed, read live, plus anything set at runtime (which wins on a
+    collision, being the more recent statement)."""
+    return RateCard({**_env_worker_rates(), **WORKER_RATES})
+
+
+# How long this exact work has actually taken, per (fn_hash, worker, plan).
+# Fed from /complete; the only input to a runtime prediction, and therefore
+# to a cost estimate.
+runtime_history = RuntimeHistory(storage_path=str(_SPINE_DIR / "runtime_history.json"))
+
+# Predicted vs actual, per placement — a scoreboard for the predictor, not
+# a feedback loop into it. See tron/spine/cost.py's CalibrationLog.
+calibration_log = CalibrationLog(storage_path=str(_SPINE_DIR / "calibration.json"))
+
+COST_PENALTY_WEIGHT = float(
+    os.environ.get("TRON_COST_PENALTY_WEIGHT", DEFAULT_COST_PENALTY_WEIGHT)
+)
 
 
 def _active_tenant_keys() -> dict:
@@ -701,6 +776,87 @@ def list_tenants():
     exists to avoid."""
     return {"tenants": sorted(set(TENANT_KEYS.values()))}
 
+
+# =========================
+# ADMIN: worker rates (the cost model's one declared input)
+# =========================
+
+@app.post("/admin/worker_rates", dependencies=[Depends(_require_admin_auth)])
+def set_worker_rate(payload: dict):
+    """Declare what a machine costs per hour.
+
+    Admin-guarded, not tenant-guarded, and deliberately not self-reported
+    by the worker: what a machine costs is a fact about someone's billing
+    arrangement, not something the process running on it can observe — and
+    in a multi-tenant deployment a worker that could price itself could
+    make itself look cheap to attract other people's work.
+
+    `usd_per_hour: null` withdraws a rate, which is not the same as
+    setting it to 0. Withdrawn means "nobody has said", and the cost model
+    treats that as unknown; 0 means "this machine costs me nothing",
+    which is a real statement about already-owned hardware.
+    """
+    worker_name = (payload or {}).get("worker_name")
+    if not worker_name or not isinstance(worker_name, str):
+        raise HTTPException(status_code=400, detail="worker_name is required")
+
+    if "usd_per_hour" not in (payload or {}):
+        raise HTTPException(
+            status_code=400,
+            detail="usd_per_hour is required (pass null to withdraw a rate)",
+        )
+    raw_rate = payload["usd_per_hour"]
+
+    with lock:
+        if raw_rate is None:
+            WORKER_RATES.pop(worker_name, None)
+            _persist_worker_rates()
+            withdrawn_but_in_env = worker_name in _env_worker_rates()
+            body = {"worker_name": worker_name, "usd_per_hour": None}
+            if withdrawn_but_in_env:
+                body["warning"] = (
+                    "This worker's rate also comes from TRON_WORKER_RATES, which is read "
+                    "live from the environment — so the rate KEEPS APPLYING until you "
+                    "remove it there and restart."
+                )
+            return body
+
+        try:
+            rate = float(raw_rate)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="usd_per_hour must be a number or null")
+        if rate < 0:
+            # Same refusal as RateCard.set_rate: a negative rate would turn
+            # the cost penalty into a bonus.
+            raise HTTPException(status_code=400, detail="usd_per_hour must not be negative")
+        WORKER_RATES[worker_name] = rate
+        _persist_worker_rates()
+
+    return {"worker_name": worker_name, "usd_per_hour": rate}
+
+
+@app.get("/admin/worker_rates", dependencies=[Depends(_require_admin_auth)])
+def list_worker_rates():
+    """Every rate in effect, and — just as importantly — which registered
+    machines have none, since those are the ones placement cannot reason
+    about economically at all."""
+    card = _rate_card()
+    with lock:
+        registered = sorted(workers)
+    declared = card.declared()
+    return {
+        "rates": declared,
+        "from_environment": sorted(_env_worker_rates()),
+        "set_at_runtime": sorted(WORKER_RATES),
+        "registered_workers_without_a_rate": [n for n in registered if card.rate(n) is None],
+        "note": (
+            "These are rates you declared, not measured cloud prices. A worker with no "
+            "rate has an unknown cost, which placement treats as unknown rather than as "
+            "free — it is left out of cost comparisons instead of winning them."
+        ),
+    }
+
+
 # =========================
 # WORKERS
 # =========================
@@ -974,6 +1130,12 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
         # fits, instead of checking one fixed size. {} (the default) leaves
         # placement exactly as before. `model` is informational only.
         "memory_by_dtype_gb": sanitize_memory_by_dtype(job.get("memory_by_dtype_gb")),
+        # A declared budget for this job, in dollars. 0 (the default) means
+        # no budget was declared, which is NOT a budget of zero. Enforced
+        # as a hard constraint by tron/spine/matcher.py once a cost can
+        # actually be predicted for a given machine -- a job is never
+        # refused because an *unknown* cost might exceed a budget.
+        "max_cost_usd": float(job.get("max_cost_usd", 0) or 0),
         "model": str(job.get("model") or "")[:200],
         # How many times _watchdog_loop has already requeued this job
         # after a dead worker was holding it. Without this a job whose
@@ -1032,6 +1194,7 @@ def submit(job: dict, tenant_id: str = Depends(_resolve_tenant)):
             "transfer_bytes": enriched_job["transfer_bytes"],
             "required_memory_gb": enriched_job["required_memory_gb"],
             "memory_by_dtype_gb": enriched_job["memory_by_dtype_gb"],
+            "max_cost_usd": enriched_job["max_cost_usd"],
             "model": enriched_job["model"],
             "submitted_at": enriched_job["submitted_at"],
         },
@@ -1180,6 +1343,33 @@ def spine_task(job_id: str, tenant_id: str = Depends(_resolve_tenant)):
     }
 
 
+@app.get("/cost/calibration", dependencies=[Depends(_require_api_auth)])
+def cost_calibration(tenant_id: str = Depends(_resolve_tenant)):
+    """How good this deployment's runtime and cost predictions have been,
+    scoped to the caller's own placements.
+
+    Reports coverage before error on purpose. An error figure computed
+    over a handful of predictions is noise wearing a decimal point, and a
+    report that led with it would invite exactly the overclaiming this
+    project's rules exist to prevent — so the first thing a reader sees is
+    how many placements had a prediction at all.
+
+    `priced_workers` is here because a deployment can have excellent
+    runtime predictions and still no cost numbers whatsoever: cost needs a
+    declared rate, and without one the honest answer is unknown.
+    """
+    card = _rate_card()
+    with lock:
+        tenant_workers = [n for n, w in workers.items() if _worker_tenant_matches(w, tenant_id)]
+    report = calibration_log.report(tenant_id=tenant_id)
+    report["work_with_recorded_history"] = runtime_history.known_work()
+    report["runtime_samples_recorded"] = runtime_history.sample_count()
+    report["priced_workers"] = sum(1 for n in tenant_workers if card.rate(n) is not None)
+    report["unpriced_workers"] = sum(1 for n in tenant_workers if card.rate(n) is None)
+    report["cost_penalty_weight"] = COST_PENALTY_WEIGHT
+    return report
+
+
 @app.post("/scheduler/whatif", dependencies=[Depends(_require_api_auth)])
 def scheduler_whatif(payload: dict = None, tenant_id: str = Depends(_resolve_tenant)):
     """Phase 4 Grid v2: non-destructive "what would the scheduler do if
@@ -1220,7 +1410,11 @@ def scheduler_whatif(payload: dict = None, tenant_id: str = Depends(_resolve_ten
                 snap.record_latency("master", name, float(lat))
             if bw is not None and float(bw) > 0:
                 snap.record_bandwidth("master", name, float(bw))
-        return [[jid, w] for jid, w in match_jobs_to_workers(jobs, idle, snap, outcome_log=training_outcomes)]
+        return [[jid, w] for jid, w in match_jobs_to_workers(
+            jobs, idle, snap, outcome_log=training_outcomes,
+            rate_card=_rate_card(), runtime_history=runtime_history,
+            cost_penalty_weight=COST_PENALTY_WEIGHT,
+        )]
 
     baseline = _assign(apply_overrides=False)
     hypothetical = _assign(apply_overrides=True)
@@ -1501,10 +1695,30 @@ def _claim_job(worker_name: str, job: dict) -> str:
         job_store[job_id]["fit"] = dict(job["fit"])
     workers[worker_name]["status"] = "busy"
     workers[worker_name]["load"] += job.get("memory_gb", 1)
+    # What this placement predicted, captured at the moment the decision
+    # was made rather than reconstructed afterwards — a prediction scored
+    # against history that has since been updated by the job's own run
+    # would be marking its own homework. /complete reads this back and
+    # files one predicted-vs-actual row (see _record_cost_outcome).
+    # None/absent for work this deployment has never run, which is the
+    # honest common case early on and why the calibration report leads
+    # with coverage rather than error.
+    prediction = runtime_history.predict(
+        job.get("fn_hash") or "", worker_name,
+        plan=(job.get("fit") or {}).get("dtype"),
+    )
+    if prediction is not None:
+        running_prediction = prediction.to_dict()
+        running_prediction["cost_usd"] = _rate_card().cost_usd(worker_name, prediction.seconds)
+        job_store[job_id]["predicted"] = dict(running_prediction)
+    else:
+        running_prediction = None
+
     running_jobs[job_id] = {
         "worker": worker_name,
         "start_time": time.time(),
         "job": job,
+        "cost_prediction": running_prediction,
     }
     # Phase 2c/load-shaper: this job's inputs are now on the wire to this
     # worker. Idempotent with any reservation _run_match_cycle already made.
@@ -1648,6 +1862,10 @@ def complete(job_id: str, result: dict, request: Request):
     """
     runtime = 0
     worker_name = None
+    # The running_jobs entry, captured before it is deleted below: it
+    # carries whatever the placement predicted about this job, which
+    # _record_cost_outcome compares against what actually happened.
+    claimed = None
 
     if isinstance(result, dict) and "result" in result and len(result) == 1:
         # Workers currently wrap payloads as {"result": actual_result}
@@ -1674,6 +1892,7 @@ def complete(job_id: str, result: dict, request: Request):
         if job_id in running_jobs:
             runtime = time.time() - running_jobs[job_id]["start_time"]
             worker_name = running_jobs[job_id]["worker"]
+            claimed = dict(running_jobs[job_id])
 
         result_bytes = json.dumps(result, default=str).encode("utf-8")
         output_artifact = artifact_store.put(result_bytes)
@@ -1699,12 +1918,79 @@ def complete(job_id: str, result: dict, request: Request):
     # link cooldown that ages out on its own, not tied to job completion
     # (see tron_runtime/load_shaper.py).
 
+    _record_cost_outcome(job_id, worker_name, runtime, claimed)
+
     emit(job_id, "completed", {
         "runtime": runtime,
         "output_hash": output_artifact.artifact_id,
     })
 
     return {"ok": True}
+
+
+def _record_cost_outcome(job_id: str, worker_name, runtime, claimed) -> None:
+    """Feed this finished job into the cost model: one real runtime
+    observation, and one predicted-vs-actual row for the placement.
+
+    This is the half of the loop that was missing entirely — actuals were
+    recorded richly (runtime, output hash, every state transition) and
+    nothing was ever compared against a prediction for a placement TRON
+    actually made (writeup/product-readiness-audit.md, capability 6).
+
+    Everything here is best-effort and must never fail a completion: a job
+    really did finish, and losing the bookkeeping is strictly better than
+    losing the result. A runtime of 0 (the worker entry was already gone,
+    so none could be measured) is not recorded at all rather than recorded
+    as instant — see RuntimeHistory.record.
+    """
+    try:
+        if not worker_name or not runtime or runtime <= 0:
+            return
+        with lock:
+            stored = job_store.get(job_id) or {}
+            fn_hash = stored.get("fn_hash") or ""
+            tenant_id = stored.get("tenant_id", DEFAULT_TENANT_ID)
+        if not fn_hash:
+            return
+
+        # The execution plan this ran under, if something chose one. Read
+        # defensively: the "fit, then place" work that sets it is a
+        # separate change, and nothing here requires it to exist.
+        claimed = claimed or {}
+        plan = (claimed.get("fit") or {}).get("dtype")
+        # What the placement predicted, stashed on the running_jobs entry
+        # when the job was claimed. Absent for a job placed before any
+        # history existed — which is the honest common case early on, and
+        # is why the calibration report leads with coverage.
+        prediction = claimed.get("cost_prediction") or {}
+
+        runtime_history.record(fn_hash, worker_name, runtime, plan=plan)
+
+        card = _rate_card()
+        calibration_log.record(CalibrationRecord(
+            job_id=job_id,
+            worker_name=worker_name,
+            fn_hash=fn_hash,
+            predicted_seconds=prediction.get("seconds"),
+            actual_seconds=float(runtime),
+            predicted_cost_usd=prediction.get("cost_usd"),
+            # Actual cost is the declared rate applied to the real
+            # duration. None when the machine has no rate — an unpriced
+            # run cost an unknown amount, not nothing.
+            actual_cost_usd=card.cost_usd(worker_name, runtime),
+            basis=prediction.get("basis"),
+            timestamp=time.time(),
+            plan=plan,
+            tenant_id=tenant_id,
+        ))
+
+        try:
+            runtime_history.save()
+            calibration_log.save()
+        except Exception:
+            pass  # in-memory state is still correct; durability is not worth a 500
+    except Exception:
+        pass
 
 
 @app.post("/complete_job")
@@ -1773,7 +2059,11 @@ def _run_match_cycle():
             if not tenant_workers:
                 continue
             assignments.extend(
-                match_jobs_to_workers(tenant_jobs, tenant_workers, topology, outcome_log=training_outcomes)
+                match_jobs_to_workers(
+                    tenant_jobs, tenant_workers, topology, outcome_log=training_outcomes,
+                    rate_card=_rate_card(), runtime_history=runtime_history,
+                    cost_penalty_weight=COST_PENALTY_WEIGHT,
+                )
             )
         for job_id, worker_name in assignments:
             index = next((i for i, j in enumerate(job_queue) if j["id"] == job_id), None)
@@ -1805,7 +2095,10 @@ def _run_match_cycle():
             if not tenant_workers:
                 continue
             reasons = {
-                name: infeasibility_reason(job, name, w, topology)
+                name: infeasibility_reason(
+                    job, name, w, topology,
+                    rate_card=_rate_card(), runtime_history=runtime_history,
+                )
                 for name, w in tenant_workers.items()
             }
             if not all(reasons.values()):
@@ -1942,6 +2235,7 @@ def _restore_state_from_spine() -> dict:
             "transfer_bytes": float(metadata.get("transfer_bytes", 0) or 0),
             "required_memory_gb": float(metadata.get("required_memory_gb", 0) or 0),
             "memory_by_dtype_gb": sanitize_memory_by_dtype(metadata.get("memory_by_dtype_gb")),
+            "max_cost_usd": float(metadata.get("max_cost_usd", 0) or 0),
             "model": str(metadata.get("model") or "")[:200],
             "requeue_count": int(metadata.get("requeue_count", 0)),
         }
