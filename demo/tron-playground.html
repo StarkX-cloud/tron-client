@@ -81,6 +81,8 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--tron);outline-o
 .real-line{margin-top:10px;font-size:.78rem;color:var(--warn);max-width:260px;margin-left:auto}
 .cta{position:absolute;right:18px;bottom:18px;background:var(--tron);color:#0a0f22;border:0;border-radius:12px;
   padding:12px 20px;font-family:var(--f-display);font-weight:600;font-size:1rem;box-shadow:0 8px 30px rgba(124,157,255,.35)}
+.cta2{right:auto;left:18px;background:var(--panel);color:var(--text);border:1px solid var(--line);
+  box-shadow:none;text-decoration:none;display:inline-block}
 
 .storybar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .iconbtn{width:38px;height:38px;border-radius:50%;border:1px solid var(--line);background:var(--panel);display:grid;place-items:center}
@@ -148,6 +150,7 @@ footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-
   .caption{position:static;background:none;padding:10px 14px 14px;min-height:calc(3.6em + 24px);
     border-top:1px solid var(--line)}
   .cta{right:12px;bottom:12px;padding:10px 16px;font-size:.9rem}
+  .cta2{left:12px}
 }
 </style>
 
@@ -182,6 +185,7 @@ footer{font-size:.78rem;color:var(--dim);line-height:1.55;max-width:80ch;border-
     </div>
     <div class="caption" id="caption"></div>
     <button class="cta" id="cta" type="button" hidden>Build yours →</button>
+    <a class="cta cta2" id="ctaSetup" href="./setup/" hidden>See how setup works →</a>
   </div>
 
   <p class="fb-note">This preview can't run the interactive demo. Open <a href="https://starkx-cloud.github.io/tron-client/">starkx-cloud.github.io/tron-client</a> in Safari, Chrome or any browser to play it.</p>
@@ -644,14 +648,14 @@ function render(T){
 // ---------- story ----------
 var $ = function(id){ return document.getElementById(id); };
 var caption=$('caption'), codeOv=$('codeOv'), codeTyped=$('codeTyped'), sizeOv=$('sizeOv'), realOv=$('realOv'),
-    realAcc=$('realAcc'), realLine=$('realLine'), chip=$('chip'), bench=$('bench'), cta=$('cta');
+    realAcc=$('realAcc'), realLine=$('realLine'), chip=$('chip'), bench=$('bench'), cta=$('cta'), ctaSetup=$('ctaSetup');
 var CODE = 'import tron\ntron.set_config_url("https://your-tron")\ntron.set_auth_token("YOUR_KEY")\n\n@tron.remote(local_first=False)\ndef train(batch): ...';
 function setCaption(txt){
   caption.classList.add('hide');
   setTimeout(function(){ caption.textContent = txt; caption.classList.remove('hide'); }, RM ? 0 : 220);
 }
 function show(el,on){ el.classList.toggle('hide', !on); }
-function hideOverlays(){ show(codeOv,false); show(sizeOv,false); show(realOv,false); bench.hidden=true; cta.hidden=true;
+function hideOverlays(){ show(codeOv,false); show(sizeOv,false); show(realOv,false); bench.hidden=true; cta.hidden=true; ctaSetup.hidden=true;
   chip.textContent='Simulation'; chip.classList.remove('real'); $('szFull').style.width='0'; $('szDelta').style.width='0'; realLine.hidden=true; }
 function escapeHtml(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 function typeCode(n, done){
@@ -708,7 +712,7 @@ var STORY = [
      }
    }},
   {cap:'Now build yours.', dur:0, enter:function(){
-     loadPreset('global'); S.scheduler='tron'; S.workload='infer'; S.loadMul=1; S.hubLit=true; S.links=1; cta.hidden=false;
+     loadPreset('global'); S.scheduler='tron'; S.workload='infer'; S.loadMul=1; S.hubLit=true; S.links=1; cta.hidden=false; ctaSetup.hidden=false;
    }}
 ];
 var st={i:0, t:0, playing:!RM};
