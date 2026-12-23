@@ -1956,3 +1956,33 @@ technical design behind each phase.
     "hung-but-heartbeating," not a root cause for either anomaly. No
     customer dashboard surfaces `hung_warning` yet (`/status` has it;
     nothing renders it) — audit item 9 remains open.
+- [x] **(2026-12-23) Investigated audit item 13 — the two WAN anomalies —
+  and found a real, related hazard, without closing the item itself.**
+  Full account in
+  [writeup/wan-anomaly-root-cause.md](writeup/wan-anomaly-root-cause.md).
+  Reproduced, with real separate subprocesses (a genuine submitter
+  process and a genuine long-lived "worker" process, not a pytest-internal
+  fake): cloudpickle pickles a reference to the `__main__` module *by
+  reference*, not by value, unlike every other dynamic object a
+  `__main__`-sourced closure can depend on — and every Python process has
+  its own distinct `__main__`. A closure that captures
+  `sys.modules["__main__"]`/`sys.modules[__name__]` as a global (a
+  realistic pattern for a quick test/demo script) silently resolves that
+  reference to **the worker's own entry-point module**, not the
+  submitter's, confirmed by object identity. This did not itself raise
+  either of the two original exact symptoms in repeated local attempts —
+  honestly reported as **item 13 not closed**, most plausibly requiring
+  the real two-machine, SSH-kill-mid-job timing/concurrency the original
+  test had, which this session did not re-provision.
+  **Shipped anyway, since it's a real hazard independent of whether it's
+  the cause of the original anomalies:** `tron/serializer.py`'s
+  `serialize()` now refuses, at the submitter (the one point the real
+  object is still available to name clearly), a top-level
+  `__main__`-sourced closure whose code references a global bound to
+  `sys.modules["__main__"]` by identity — raising a clear
+  `UnsafeClosureError` instead of letting the closure silently run against
+  the wrong module's state later with no error at all. Narrow by design:
+  only fires for `__module__ == "__main__"`, and only for a referenced
+  global bound to the exact module object, not merely the string
+  `"__main__"`. 5 new tests (`tests/test_serializer_safety.py`). Full
+  suite: 595 passed (was 591), 5 skipped, 0 failed.
