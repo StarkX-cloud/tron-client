@@ -586,6 +586,19 @@ MATCH_INTERVAL_SECONDS = 1.0
 # requeue path for real (see tests/test_pool_reliability.py and
 # writeup/compute-routing-layer.md), not a hypothetical one.
 MAX_JOB_REQUEUE_ATTEMPTS = int(os.environ.get("TRON_MAX_JOB_REQUEUE_ATTEMPTS", "3"))
+# Audit item 12 (writeup/product-readiness-audit.md): the dead-worker
+# branch below only ever catches a worker whose heartbeat goes silent. A
+# worker that is alive and heartbeating normally while genuinely stuck on
+# one job -- the thing a real 2026-12-03 live-pilot bug (see ROADMAP.md)
+# showed worker.py's own subprocess timeout can't fully cover, since that
+# guardrail is skipped entirely when no "fork" start method exists (every
+# Windows worker) -- looked indistinguishable from a job that's just
+# slow. worker.py's own TRON_JOB_TIMEOUT_SECONDS (300s) is a *worker*-side,
+# best-effort guardrail that this project cannot assume every worker
+# enforces; this is the master's own, independent check, deliberately set
+# well above that default so a Linux worker's own guardrail gets the first
+# chance to resolve a stuck job itself.
+JOB_RUNTIME_DEADLINE_SECONDS = float(os.environ.get("TRON_JOB_RUNTIME_DEADLINE_SECONDS", "600"))
 
 # =========================
 # EMIT
@@ -1954,6 +1967,7 @@ def complete(job_id: str, result: dict, request: Request):
             # know which machine a replica must specifically avoid.
             "worker": worker_name,
         })
+        job_store[job_id].pop("hung_warning", None)
 
         if worker_name:
             workers[worker_name]["status"] = "idle"
@@ -2418,64 +2432,131 @@ def _match_loop():
 # WATCHDOG: recover work from dead workers via the spine
 # =========================
 
+def _detect_hung_jobs():
+    """Flag a job whose worker is still heartbeating normally -- so the
+    dead-worker branch in _run_watchdog_cycle will never catch it -- but
+    has reported the same job active for longer than
+    JOB_RUNTIME_DEADLINE_SECONDS. Audit item 12
+    (writeup/product-readiness-audit.md), left open at the time: "detect
+    the hung-but-heartbeating worker... compare active_job_id duration
+    against a per-job deadline on the master, not only inside the
+    worker."
+
+    Deliberately detection only, not remediation: the master has no
+    mechanism to kill another process's stuck job, and requeuing it here
+    would risk the exact duplicate-execution hazard the dead-worker
+    path's MAX_JOB_REQUEUE_ATTEMPTS cap exists to bound -- except with a
+    weaker signal (a live heartbeat, not a confirmed-dead worker) backing
+    the decision. This surfaces the distinction an operator currently has
+    no way to make -- "is this job just slow, or is the worker stuck" --
+    the same "a reason on the job, not silence" pattern this file already
+    uses for an unschedulable job.
+    """
+    now = time.time()
+    newly_hung = []
+    with lock:
+        for job_id, running in list(running_jobs.items()):
+            worker_name = running.get("worker")
+            worker = workers.get(worker_name)
+            if worker is None or worker.get("status") != "busy":
+                continue
+            if now - worker.get("last_heartbeat", now) > HEARTBEAT_TIMEOUT_SECONDS:
+                continue  # stale heartbeat — the dead-worker branch owns this case
+            if worker.get("active_job_id") != job_id:
+                continue  # the worker itself no longer claims to be on this job
+            elapsed = now - running["start_time"]
+            if elapsed <= JOB_RUNTIME_DEADLINE_SECONDS:
+                continue
+            summary = (
+                f"{worker_name} has been heartbeating normally while reporting job "
+                f"{job_id} active for {elapsed:.0f}s, past the "
+                f"{JOB_RUNTIME_DEADLINE_SECONDS:.0f}s deadline -- it may be stuck, or "
+                f"this job is genuinely this slow; the master cannot tell the two "
+                f"apart from here"
+            )
+            if job_id in job_store and job_store[job_id].get("hung_warning") == summary:
+                continue  # already reported this exact state; don't re-emit every cycle
+            if job_id in job_store:
+                job_store[job_id]["hung_warning"] = summary
+            newly_hung.append((job_id, worker_name, elapsed))
+
+    for job_id, worker_name, elapsed in newly_hung:
+        event_log.append(job_id, "suspected_hung", {
+            "worker": worker_name,
+            "runtime_seconds": elapsed,
+            "deadline_seconds": JOB_RUNTIME_DEADLINE_SECONDS,
+        })
+
+
+def _run_watchdog_cycle():
+    """One pass of the watchdog -- separated from _watchdog_loop's sleep
+    loop so it can be invoked directly (tests) as well as periodically
+    (the real server), same split as _run_match_cycle/_match_loop."""
+    _detect_hung_jobs()
+
+    now = time.time()
+    with lock:
+        dead = [
+            name for name, w in workers.items()
+            if now - w.get("last_heartbeat", now) > HEARTBEAT_TIMEOUT_SECONDS
+            and w.get("status") == "busy"
+        ]
+
+    for worker_name in dead:
+        # Mark the worker offline *before* requeuing its orphaned
+        # jobs, not after. recover_orphaned_tasks reads the event
+        # log's own task state, not workers[worker_name]["status"],
+        # so this order has no effect on which tasks get recovered --
+        # but it closes a real, previously-unnoticed window where a
+        # job was already observably back in the queue while the
+        # worker it was recovered from still read "busy" (found via a
+        # genuine, if intermittent, CI failure in
+        # tests/test_pool_reliability.py, not a hypothetical).
+        with lock:
+            if worker_name in workers:
+                workers[worker_name]["status"] = "offline"
+
+        orphaned = event_log.recover_orphaned_tasks(worker_name)
+        for task in orphaned:
+            job_id = task.task_id
+            with lock:
+                running = running_jobs.pop(job_id, None)
+                job = running["job"] if running is not None else None
+                requeue_count = (job.get("requeue_count", 0) + 1) if job is not None else None
+                gave_up = job is not None and requeue_count > MAX_JOB_REQUEUE_ATTEMPTS
+                if gave_up:
+                    if job_id in job_store:
+                        job_store[job_id]["status"] = "completed"
+                        job_store[job_id]["result"] = {
+                            "status": "error",
+                            "error": (
+                                f"gave up after {MAX_JOB_REQUEUE_ATTEMPTS} requeue(s) -- "
+                                f"every worker assigned this job died before completing it"
+                            ),
+                        }
+                        job_store[job_id].pop("hung_warning", None)
+                else:
+                    if job_id in job_store:
+                        job_store[job_id]["status"] = "queued"
+                        job_store[job_id].pop("hung_warning", None)
+                    if job is not None:
+                        job["requeue_count"] = requeue_count
+                        job_queue.append(job)
+            # dead worker — its in-flight transfer isn't happening;
+            # free the window budget so a live worker can take the job.
+            load_shaper.release(job_id)
+            if gave_up:
+                event_log.append(job_id, "failed", {
+                    "reason": "max_requeue_attempts_exceeded", "dead_node": worker_name,
+                })
+            else:
+                event_log.append(job_id, "requeued", {"reason": "node_timeout", "dead_node": worker_name})
+
+
 def _watchdog_loop():
     while True:
         time.sleep(5)
-        now = time.time()
-        with lock:
-            dead = [
-                name for name, w in workers.items()
-                if now - w.get("last_heartbeat", now) > HEARTBEAT_TIMEOUT_SECONDS
-                and w.get("status") == "busy"
-            ]
-
-        for worker_name in dead:
-            # Mark the worker offline *before* requeuing its orphaned
-            # jobs, not after. recover_orphaned_tasks reads the event
-            # log's own task state, not workers[worker_name]["status"],
-            # so this order has no effect on which tasks get recovered --
-            # but it closes a real, previously-unnoticed window where a
-            # job was already observably back in the queue while the
-            # worker it was recovered from still read "busy" (found via a
-            # genuine, if intermittent, CI failure in
-            # tests/test_pool_reliability.py, not a hypothetical).
-            with lock:
-                if worker_name in workers:
-                    workers[worker_name]["status"] = "offline"
-
-            orphaned = event_log.recover_orphaned_tasks(worker_name)
-            for task in orphaned:
-                job_id = task.task_id
-                with lock:
-                    running = running_jobs.pop(job_id, None)
-                    job = running["job"] if running is not None else None
-                    requeue_count = (job.get("requeue_count", 0) + 1) if job is not None else None
-                    gave_up = job is not None and requeue_count > MAX_JOB_REQUEUE_ATTEMPTS
-                    if gave_up:
-                        if job_id in job_store:
-                            job_store[job_id]["status"] = "completed"
-                            job_store[job_id]["result"] = {
-                                "status": "error",
-                                "error": (
-                                    f"gave up after {MAX_JOB_REQUEUE_ATTEMPTS} requeue(s) -- "
-                                    f"every worker assigned this job died before completing it"
-                                ),
-                            }
-                    else:
-                        if job_id in job_store:
-                            job_store[job_id]["status"] = "queued"
-                        if job is not None:
-                            job["requeue_count"] = requeue_count
-                            job_queue.append(job)
-                # dead worker — its in-flight transfer isn't happening;
-                # free the window budget so a live worker can take the job.
-                load_shaper.release(job_id)
-                if gave_up:
-                    event_log.append(job_id, "failed", {
-                        "reason": "max_requeue_attempts_exceeded", "dead_node": worker_name,
-                    })
-                else:
-                    event_log.append(job_id, "requeued", {"reason": "node_timeout", "dead_node": worker_name})
+        _run_watchdog_cycle()
 
 # =========================
 # STREAM
