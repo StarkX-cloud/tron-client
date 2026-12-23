@@ -76,6 +76,7 @@ from tron.spine import (
     infeasibility_reason,
     is_shrinkable,
     match_jobs_to_workers,
+    match_jobs_to_workers_with_detail,
     precision_ladder,
     sanitize_memory_by_dtype,
     sanitize_str_list,
@@ -158,6 +159,17 @@ if _USE_FASTAPI:
     _console_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tron", "console")
     if os.path.isdir(_console_dir):
         app.mount("/console", StaticFiles(directory=_console_dir, html=True), name="console")
+    # Customer dashboard (product-readiness audit, section E): fleet,
+    # workloads with a real "why is this queued?" reason, the placement
+    # decision behind each job, and the reliability timeline -- the
+    # "answerable" screens the audit found missing, backed entirely by
+    # endpoints that already existed (/workers, /topology, /queue,
+    # /running, /history, /spine/*). It's a static page that calls those
+    # itself with the API key the operator types in, same pattern as the
+    # console.
+    _dashboard_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tron", "dashboard")
+    if os.path.isdir(_dashboard_dir):
+        app.mount("/dashboard", StaticFiles(directory=_dashboard_dir, html=True), name="dashboard")
 
 # =========================
 # STATE INIT
@@ -1322,7 +1334,21 @@ def get_running(tenant_id: str = Depends(_resolve_tenant)):
 
 @app.get("/queue", dependencies=[Depends(_require_api_auth)])
 def get_queue(tenant_id: str = Depends(_resolve_tenant)):
-    return {"queue": [j for j in job_queue if _job_tenant_matches(j, tenant_id)]}
+    """`pending` is a job the match cycle has already decided and handed
+    to a worker's own pending_assignment slot, just not yet claimed via
+    that worker's next /next_job poll -- a real third state between
+    "queued" and "running" that nothing previously surfaced (a customer
+    watching /queue + /running could see a job vanish from both and
+    wrongly read that as lost, when it was just waiting on the worker's
+    own poll interval)."""
+    return {
+        "queue": [j for j in job_queue if _job_tenant_matches(j, tenant_id)],
+        "pending": [
+            {"job_id": job["id"], "worker_name": worker_name}
+            for worker_name, job in pending_assignment.items()
+            if _job_tenant_matches(job, tenant_id)
+        ],
+    }
 
 
 @app.get("/history", dependencies=[Depends(_require_api_auth)])
@@ -2200,17 +2226,26 @@ def _run_match_cycle():
             workers_by_tenant[w.get("tenant_id", DEFAULT_TENANT_ID)][name] = w
 
         assignments = []
+        detail_by_job_id = {}
         for tenant_id, tenant_jobs in jobs_by_tenant.items():
             tenant_workers = workers_by_tenant.get(tenant_id)
             if not tenant_workers:
                 continue
-            assignments.extend(
-                match_jobs_to_workers(
-                    tenant_jobs, tenant_workers, topology, outcome_log=training_outcomes,
-                    rate_card=_rate_card(), runtime_history=runtime_history,
-                    cost_penalty_weight=COST_PENALTY_WEIGHT,
-                )
+            tenant_assignments, tenant_detail = match_jobs_to_workers_with_detail(
+                tenant_jobs, tenant_workers, topology, outcome_log=training_outcomes,
+                rate_card=_rate_card(), runtime_history=runtime_history,
+                cost_penalty_weight=COST_PENALTY_WEIGHT,
             )
+            assignments.extend(tenant_assignments)
+            detail_by_job_id.update(tenant_detail)
+
+        # Audit item 8 (writeup/product-readiness-audit.md, section E.3):
+        # the score breakdown that actually decided a placement, collected
+        # under the lock and emitted as a spine event outside it (same
+        # split as newly_unschedulable below) only for a job that actually
+        # clears the load-shaper and lands in pending_assignment — a
+        # decision the shaper vetoes this cycle isn't the real decision.
+        newly_placed = []
         for job_id, worker_name in assignments:
             index = next((i for i, j in enumerate(job_queue) if j["id"] == job_id), None)
             if index is None:
@@ -2228,6 +2263,8 @@ def _run_match_cycle():
             if job_id in job_store:
                 job_store[job_id].pop("unschedulable_reason", None)
             load_shaper.reserve(worker_name, job_id, job.get("transfer_bytes", 0))
+            if job_id in detail_by_job_id:
+                newly_placed.append((job_id, detail_by_job_id[job_id]))
 
         # Explain anything the hard gates rejected everywhere. A job that
         # no worker can run used to sit in the queue indefinitely beside
@@ -2265,6 +2302,9 @@ def _run_match_cycle():
 
     for job_id, summary, worker_count in newly_unschedulable:
         emit(job_id, "unschedulable", {"reason": summary, "idle_workers_considered": worker_count})
+
+    for job_id, detail in newly_placed:
+        emit(job_id, "placement_decided", detail)
 
 
 def _restore_state_from_spine() -> dict:

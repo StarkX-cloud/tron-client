@@ -16,7 +16,13 @@ from .model import Artifact, Event, Task, TaskStatus, content_hash
 from .store import ArtifactStore
 from .log import EventLog
 from .topology import TopologyMap
-from .matcher import infeasibility_reason, match_jobs_to_workers, score_pair
+from .matcher import (
+    infeasibility_reason,
+    match_jobs_to_workers,
+    match_jobs_to_workers_with_detail,
+    score_breakdown,
+    score_pair,
+)
 from .fit import FitChoice, best_fit, is_shrinkable, precision_ladder, sanitize_memory_by_dtype
 from .cost import CalibrationLog, CalibrationRecord, RateCard, RuntimeHistory, RuntimePrediction
 from .placement import placement_allowed, placement_denial_reason, sanitize_str_list
@@ -31,8 +37,10 @@ __all__ = [
     "EventLog",
     "TopologyMap",
     "match_jobs_to_workers",
+    "match_jobs_to_workers_with_detail",
     "infeasibility_reason",
     "score_pair",
+    "score_breakdown",
     "FitChoice",
     "best_fit",
     "is_shrinkable",
