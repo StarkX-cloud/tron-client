@@ -2051,3 +2051,35 @@ technical design behind each phase.
     when the load shaper vetoes the placement, and the new `pending` field
     appearing and clearing. Full suite: 603 passed (was 595), 5 skipped,
     0 failed.
+- [x] **(2026-12-23) Closed audit item 10 — a utilization rollup.**
+  `tron/spine/utilization.py`'s `compute_worker_utilization()` builds
+  busy/idle seconds and `jobs_completed`/`jobs_per_hour` per worker over
+  a trailing window by pairing each job's `started` spine event (which
+  names the worker) with its first `completed`/`failed` event for the
+  same `task_id` — nothing aggregated this before; the event log had all
+  of it. A job still running counts as busy through "now" rather than
+  being dropped. Overlapping busy intervals on the same worker (the log
+  doesn't enforce single-job-per-worker) are merged, not summed, so they
+  can't report more busy time than the window actually has.
+  - **Stated honestly, not quietly assumed:** "idle" here means "not
+    observed running a job in this window," not "confirmed idle while
+    online" — the spine log keeps no durable heartbeat history, so a
+    worker that was genuinely offline the whole window looks identical
+    to one that was online with nothing to do. Both the module's
+    docstring and the dashboard's own caption say this plainly.
+  - New `GET /utilization?window_seconds=` endpoint (tenant-scoped the
+    same way `/spine/events` is), and a fourth **Utilization** tab on the
+    dashboard added in the previous entry — real busy %, busy/idle
+    minutes, completed count, and jobs/hour per worker.
+  - 8 new tests (`tests/test_utilization.py`): a completed job counts
+    exactly its own runtime, a still-running job counts through "now"
+    without being mistaken for completed, a failed job closes its busy
+    interval without counting toward completions, overlapping intervals
+    on one worker merge instead of double-counting, busy time outside
+    the window is clipped, a job with no `started` event is ignored
+    rather than crashing, a worker never seen running anything is simply
+    absent from the result, and the real `/utilization` endpoint through
+    `TestClient`. Full suite: 611 passed (was 603), 5 skipped, 0 failed.
+  - **Honest scope, unchanged by this:** audit items 11 (baseline/
+    comparison harness), 13 (the two WAN anomalies, investigated but not
+    closed), and 14 (OpenAPI docs + published wheel) remain open.

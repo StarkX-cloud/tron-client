@@ -72,6 +72,7 @@ from tron.spine import (
     TaskStatus,
     TopologyMap,
     best_fit,
+    compute_worker_utilization,
     content_hash,
     infeasibility_reason,
     is_shrinkable,
@@ -1427,6 +1428,22 @@ def spine_task(job_id: str, tenant_id: str = Depends(_resolve_tenant)):
             for e in events
         ],
     }
+
+
+@app.get("/utilization", dependencies=[Depends(_require_api_auth)])
+def get_utilization(window_seconds: float = 3600.0, tenant_id: str = Depends(_resolve_tenant)):
+    """Audit item 10: busy/idle time and jobs/hour per worker over the
+    trailing `window_seconds`, built from the spine log's own "started"
+    and "completed"/"failed" events -- see tron/spine/utilization.py for
+    the real honesty caveat (idle here means "not observed running a
+    job," not "confirmed idle while online"; the log keeps no durable
+    heartbeat history to tell the two apart in retrospect).
+
+    Scoped to the caller's own tenant the same way /spine/events is: an
+    event whose task_id belongs to another tenant's job is dropped
+    before it ever reaches the rollup."""
+    events = [e for e in event_log.replay() if _event_tenant_matches(e, tenant_id)]
+    return {"window_seconds": window_seconds, "workers": compute_worker_utilization(events, window_seconds=window_seconds)}
 
 
 @app.get("/cost/calibration", dependencies=[Depends(_require_api_auth)])
