@@ -1906,3 +1906,53 @@ technical design behind each phase.
     distance is policy and learning, not plumbing — and audit item 17's
     load-bearing word is "evaluation", which the calibration log now
     produces the data for.
+- [x] **(2026-12-23) Closed audit item 12: detect the hung-but-heartbeating
+  worker.** `queue_server.py`'s watchdog only ever caught a worker whose
+  heartbeat went silent; a worker that stayed alive and heartbeating
+  normally while genuinely stuck on one job looked indistinguishable from
+  a job that is just slow — exactly the gap item 12 named and the same
+  class of bug the real 2026-12-03 live-pilot incident surfaced (a job
+  past ~20s falsely declared dead), except unaddressed for the opposite
+  failure mode: a worker that never goes quiet at all.
+  - **`_detect_hung_jobs()`**, run every watchdog cycle (`_watchdog_loop`'s
+    body was split into `_run_watchdog_cycle()` first, same reasoning as
+    `_run_match_cycle`/`_match_loop`, so this is directly testable without
+    a sleep loop): for each job in `running_jobs` whose worker is still
+    `"busy"` with a fresh heartbeat (not the dead-worker branch's case)
+    and whose last-reported `active_job_id` still names this job, compare
+    elapsed runtime against a new `JOB_RUNTIME_DEADLINE_SECONDS`
+    (`TRON_JOB_RUNTIME_DEADLINE_SECONDS`, default 600s — deliberately
+    above `worker.py`'s own 300s subprocess-timeout default, so a Linux
+    worker's own guardrail gets first chance to resolve it). Past the
+    deadline, the job gets `job_store[job_id]["hung_warning"]` (readable
+    on `/status`, same "a reason on the job, not silence" pattern this
+    file already uses for `unschedulable_reason`) and one `suspected_hung`
+    spine event — set once per distinct state, not re-emitted every 5s.
+  - **Deliberately detection only, not remediation.** The master cannot
+    kill another process's stuck job, and requeuing it here would risk
+    the same duplicate-execution hazard `MAX_JOB_REQUEUE_ATTEMPTS` exists
+    to bound for an *actually-dead* worker — except backed by a weaker
+    signal (a live heartbeat, not a confirmed-dead one). This closes the
+    audit item's literal ask ("detect... on the master") and makes the
+    distinction visible to an operator; it does not attempt to resolve a
+    truly stuck job automatically, which would need either a stronger
+    signal or a worker-side kill mechanism this project doesn't have.
+  - `hung_warning` clears on the two ways a job actually resolves: a real
+    `/complete` (normal finish) and the dead-worker path later reclaiming
+    the same job (requeued or given up) — so a stale warning never
+    outlives the state it described.
+  - 6 new tests (`tests/test_hung_job_detection.py`, driven through a real
+    `TestClient` claim/heartbeat, not hand-built dicts): a job inside the
+    deadline is untouched; a heartbeating worker past the deadline is
+    flagged *and confirmed not requeued or killed*; the same state isn't
+    re-emitted every cycle; a worker whose heartbeat actually went stale
+    takes the dead-worker path instead, never double-flagged; a worker
+    that no longer claims the job (stale `active_job_id`) is correctly
+    left alone; and the warning clears on normal completion. Full suite:
+    591 passed (was 585), 5 skipped, 0 failed.
+  - **Honest scope, unchanged by this:** the two unresolved WAN anomalies
+    (audit item 13 — the instant "25s job" and the second-closure
+    `TypeError`) are untouched; this closes the *detection* half of
+    "hung-but-heartbeating," not a root cause for either anomaly. No
+    customer dashboard surfaces `hung_warning` yet (`/status` has it;
+    nothing renders it) — audit item 9 remains open.
