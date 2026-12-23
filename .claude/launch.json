@@ -1,0 +1,22 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "demo-static",
+      "runtimeExecutable": "C:/Users/HP/Documents/TRON/.venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "http.server", "8765", "--directory", "C:/Users/HP/Documents/TRON/demo"],
+      "port": 8765
+    },
+    {
+      "name": "console-local",
+      "url": "http://127.0.0.1:9310",
+      "port": 9310
+    },
+    {
+      "name": "tron-server-local",
+      "runtimeExecutable": "C:/Users/HP/Documents/TRON/.venv/Scripts/python.exe",
+      "runtimeArgs": ["queue_server.py"],
+      "port": 9000
+    }
+  ]
+}

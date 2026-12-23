@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>TRON Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink:#090d1a; --panel:#0f1629; --panel-2:#151d36; --line:#24304f;
+  --text:#e9edf8; --dim:#8a95b6; --tron:#7c9dff; --good:#3fe0a0; --bad:#ff5b6e; --warn:#ffb54a;
+  --f-display:'Sora','Inter',system-ui,sans-serif; --f-body:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --f-mono:'JetBrains Mono',ui-monospace,Menlo,Consolas,monospace; color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ink);color:var(--text);font-family:var(--f-body);font-size:14px;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1200px;margin:0 auto;padding-block:20px 60px;display:flex;flex-direction:column;gap:18px}
+h1,h2,h3{font-family:var(--f-display);margin:0}
+h2{font-size:1.05rem}
+h3{font-size:.78rem;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:0 0 8px}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--tron);outline-offset:2px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.brand{font-family:var(--f-display);font-weight:700;font-size:1.2rem;letter-spacing:.12em}
+.brand i{font-style:normal;color:var(--tron)}
+.brand small{font-family:var(--f-body);font-weight:500;letter-spacing:0;color:var(--dim);font-size:.85rem;margin-left:10px}
+.muted{color:var(--dim)}
+.mono{font-family:var(--f-mono)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:12px}
+input[type=password]{background:#0a1022;border:1px solid var(--line);border-radius:9px;color:var(--text);
+  padding:10px 12px;font:inherit;min-width:0}
+.btn{background:var(--tron);color:#0a0f22;border:0;border-radius:9px;padding:10px 16px;font-weight:600}
+.btn:disabled{opacity:.5;cursor:default}
+.ghost{background:none;border:1px solid var(--line);border-radius:9px;padding:8px 12px;color:var(--dim)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.row > input{flex:1 1 200px}
+.err{color:var(--bad);font-size:.85rem;min-height:1.2em}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:0}
+.tab{background:none;border:0;border-bottom:2px solid transparent;color:var(--dim);padding:10px 14px;font-weight:600}
+.tab.active{color:var(--text);border-bottom-color:var(--tron)}
+table{width:100%;border-collapse:collapse;font-size:.82rem}
+td,th{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:500}
+tr.clickable{cursor:pointer}
+tr.clickable:hover td{background:rgba(124,157,255,.06)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
+.on{background:var(--good)}.off{background:var(--bad)}
+.pill{display:inline-block;font-size:.68rem;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
+.pill.queued{color:var(--warn);border-color:rgba(255,181,74,.4)}
+.pill.running{color:var(--tron);border-color:rgba(124,157,255,.4)}
+.pill.done{color:var(--good);border-color:rgba(63,224,160,.4)}
+.pill.failed{color:var(--bad);border-color:rgba(255,91,110,.4)}
+.reason{color:var(--warn);font-size:.78rem}
+.empty{color:var(--dim);text-align:center;padding:28px;border:1px dashed var(--line);border-radius:14px}
+.foot{font-size:.78rem;color:var(--dim)}
+.breakdown{display:grid;grid-template-columns:1fr auto;gap:4px 14px;font-family:var(--f-mono);font-size:.8rem}
+.breakdown .k{color:var(--dim)}
+.modal-bg{position:fixed;inset:0;background:rgba(5,8,18,.7);display:flex;align-items:flex-start;justify-content:center;padding:40px 16px;overflow:auto;z-index:10}
+.modal{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;max-width:640px;width:100%;display:flex;flex-direction:column;gap:14px}
+.modal h2{display:flex;justify-content:space-between;align-items:center}
+.section{display:flex;flex-direction:column;gap:6px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">TRON<i>.</i><small>Dashboard</small></div>
+    <div class="row"><span class="muted mono" id="serverLabel"></span><button class="ghost" id="signOut" hidden type="button">Sign out</button></div>
+  </header>
+
+  <section class="card" id="signin">
+    <h2>Sign in</h2>
+    <p class="muted" style="margin:0">Enter your API key. It stays in this browser tab only.</p>
+    <form class="row" id="signinForm">
+      <input type="password" id="apiKey" autocomplete="off" placeholder="API key" aria-label="API key">
+      <button class="btn" type="submit">Sign in</button>
+    </form>
+    <div class="err" id="signinErr"></div>
+  </section>
+
+  <div id="app" hidden>
+    <nav class="tabs" id="tabs">
+      <button class="tab active" data-tab="fleet" type="button">Fleet</button>
+      <button class="tab" data-tab="workloads" type="button">Workloads</button>
+      <button class="tab" data-tab="reliability" type="button">Reliability</button>
+    </nav>
+
+    <section class="card" data-panel="fleet">
+      <div class="row" style="justify-content:space-between"><h2>Fleet</h2><span class="foot" id="updated"></span></div>
+      <div id="fleetTable"></div>
+      <p class="foot">A worker flagged offline has not heartbeat within the timeout. Latency, bandwidth and memory show "not measured yet" rather than a fabricated 0.</p>
+    </section>
+
+    <section class="card" data-panel="workloads" hidden>
+      <div class="row" style="justify-content:space-between"><h2>Workloads</h2><span class="foot" id="updated2"></span></div>
+      <div id="workTable"></div>
+      <p class="foot">Click a running or completed job to see the decision that placed it there — which worker won, by how much, and what every other worker's gate rejected it for.</p>
+    </section>
+
+    <section class="card" data-panel="reliability" hidden>
+      <div class="row" style="justify-content:space-between"><h2>Reliability timeline</h2><span class="foot" id="updated3"></span></div>
+      <div id="reliTable"></div>
+      <p class="foot">Every worker death, requeue, give-up and suspected-hung warning from the spine log — the real record of what the pool survived, not a summary of it.</p>
+    </section>
+  </div>
+</div>
+
+<div class="modal-bg" id="modalBg" hidden>
+  <div class="modal">
+    <h2><span>Why this ran there</span><button class="ghost" id="modalClose" type="button">Close</button></h2>
+    <div id="modalBody"></div>
+  </div>
+</div>
+
+<script>
+(function(){
+'use strict';
+var $ = function(id){ return document.getElementById(id); };
+var TOKEN_KEY = 'tron-dashboard-token';
+var token = null, timer = null;
+try { token = sessionStorage.getItem(TOKEN_KEY); } catch(e) {}
+
+function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+function ago(ts){ if(ts == null) return 'never'; var s = Date.now()/1000 - ts; if(s < 0) s = 0; if(s < 60) return Math.round(s)+'s ago'; if(s < 3600) return Math.round(s/60)+'m ago'; if(s < 86400) return Math.round(s/3600)+'h ago'; return Math.round(s/86400)+'d ago'; }
+function num(v, suffix){ return v == null ? '<span class="muted">not measured yet</span>' : (Math.round(v * 100) / 100) + (suffix || ''); }
+function fmt(v){ if(v == null) return '0'; return (Math.round(v * 1000) / 1000).toString(); }
+
+async function api(path, opts){
+  opts = opts || {};
+  var res = await fetch(path, {method: opts.method || 'GET', headers: {'X-TRON-AUTH': token}});
+  var data = null; try { data = await res.json(); } catch(e) {}
+  if(!res.ok){ var err = new Error((data && data.detail) || ('HTTP ' + res.status)); err.status = res.status; throw err; }
+  return data;
+}
+
+function showApp(on){
+  $('signin').hidden = on; $('app').hidden = !on; $('signOut').hidden = !on;
+}
+
+var HEARTBEAT_TIMEOUT = 20; // matches queue_server.py's HEARTBEAT_TIMEOUT_SECONDS default
+
+async function signIn(t){
+  token = t; $('signinErr').textContent = '';
+  try {
+    await api('/workers');
+    try { sessionStorage.setItem(TOKEN_KEY, t); } catch(e) {}
+    showApp(true); $('serverLabel').textContent = location.origin;
+    refresh(); clearInterval(timer); timer = setInterval(refresh, 5000);
+  } catch(e){
+    token = null; showApp(false);
+    $('signinErr').textContent = e.status === 401 ? 'That key was not accepted.' : 'Could not reach the server: ' + e.message;
+  }
+}
+function signOut(){ token = null; try { sessionStorage.removeItem(TOKEN_KEY); } catch(e) {} clearInterval(timer); showApp(false); }
+
+var activeTab = 'fleet';
+document.querySelectorAll('.tab').forEach(function(b){
+  b.addEventListener('click', function(){
+    activeTab = b.dataset.tab;
+    document.querySelectorAll('.tab').forEach(function(x){ x.classList.toggle('active', x === b); });
+    document.querySelectorAll('[data-panel]').forEach(function(p){ p.hidden = p.dataset.panel !== activeTab; });
+  });
+});
+
+async function refresh(){
+  try {
+    var workers = await api('/workers');
+    var topology = await api('/topology');
+    var queue = await api('/queue');
+    var running = await api('/running');
+    var history = await api('/history');
+    renderFleet(workers, topology);
+    renderWorkloads(queue.queue, queue.pending || [], running, history.jobs);
+    var now = Date.now();
+    $('updated').textContent = $('updated2').textContent = $('updated3').textContent = 'Updated ' + new Date(now).toLocaleTimeString();
+    refreshReliability(); // separate: only needs /spine/events, no need to block the rest
+  } catch(e){
+    if(e.status === 401){ signOut(); $('signinErr').textContent = 'Session ended. Sign in again.'; }
+  }
+}
+
+function renderFleet(workers, topology){
+  var now = Date.now() / 1000;
+  var names = Object.keys(workers).sort();
+  if(!names.length){ $('fleetTable').innerHTML = '<div class="empty">No workers registered yet.</div>'; return; }
+  var rows = names.map(function(name){
+    var w = workers[name], t = topology[name] || {};
+    var lastHb = w.last_heartbeat;
+    var online = lastHb != null && (now - lastHb) <= HEARTBEAT_TIMEOUT;
+    var mem = t.free_memory_gb != null && w.memory_gb != null ? num(t.free_memory_gb) + ' / ' + fmt(w.memory_gb) + ' GB' : num(null);
+    return '<tr><td><span class="dot ' + (online ? 'on' : 'off') + '"></span>' + esc(name) + (online ? '' : ' <span class="reason">offline</span>') + '</td>' +
+      '<td>' + esc(w.location || '-') + '</td>' +
+      '<td>' + (w.status === 'busy' ? 'busy' : (online ? 'idle' : '-')) + '</td>' +
+      '<td>' + num(t.latency_ms, ' ms') + '</td>' +
+      '<td>' + num(t.bandwidth_mbps, ' Mbps') + '</td>' +
+      '<td>' + mem + '</td>' +
+      '<td>' + (w.gpu ? 'GPU' : 'CPU') + '</td>' +
+      '<td>' + esc(w.active_job_id || '-') + '</td>' +
+      '<td>' + ago(lastHb) + '</td></tr>';
+  }).join('');
+  $('fleetTable').innerHTML = '<table><tr><th>Name</th><th>Location</th><th>Status</th><th>Latency</th><th>Bandwidth</th><th>Memory (free/total)</th><th>Type</th><th>Current job</th><th>Last heartbeat</th></tr>' + rows + '</table>';
+}
+
+function whyQueued(job){
+  if(job.unschedulable_reason) return job.unschedulable_reason;
+  if(job.hung_warning) return 'suspected hung: ' + job.hung_warning;
+  return '';
+}
+function jobFailed(j){ return j.status === 'failed' || (j.result && j.result.status === 'error'); }
+
+function renderWorkloads(queue, pending, running, history){
+  var seen = {};
+  var rows = [];
+  queue.forEach(function(j){
+    seen[j.id] = 1;
+    rows.push({ id: j.id, status: 'queued', worker: '-', runtime: '-', retries: j.requeue_count != null ? j.requeue_count : null, reason: whyQueued(j) });
+  });
+  pending.forEach(function(p){
+    seen[p.job_id] = 1;
+    rows.push({ id: p.job_id, status: 'assigned', worker: p.worker_name, runtime: '-', retries: null, reason: 'decided, waiting for ' + p.worker_name + ' to poll for it', clickable: true });
+  });
+  Object.keys(running).forEach(function(jid){
+    var entry = running[jid], j = entry.job || {};
+    seen[jid] = 1;
+    rows.push({ id: jid, status: 'running', worker: entry.worker || '-', runtime: entry.start_time ? ago(entry.start_time) : '-', retries: j.requeue_count != null ? j.requeue_count : null, reason: whyQueued(j) });
+  });
+  history.forEach(function(j){
+    if(seen[j.id]) return; // already shown above (shouldn't normally overlap)
+    seen[j.id] = 1;
+    var status = jobFailed(j) ? 'failed' : (j.status || 'done');
+    rows.push({ id: j.id, status: status, worker: j.worker || '-', runtime: j.runtime != null ? (Math.round(j.runtime * 10) / 10) + 's' : '-', retries: null, reason: '' });
+  });
+  if(!rows.length){ $('workTable').innerHTML = '<div class="empty">No jobs submitted yet.</div>'; return; }
+  var trs = rows.map(function(r){
+    var pillClass = r.status === 'failed' ? 'failed' : (r.status === 'running' || r.status === 'assigned') ? 'running' : r.status === 'queued' ? 'queued' : 'done';
+    var clickable = r.status === 'running' || r.status === 'assigned' || r.status === 'completed' || r.status === 'done';
+    return '<tr' + (clickable ? ' class="clickable" data-job="' + esc(r.id) + '"' : '') + '>' +
+      '<td class="mono">' + esc(String(r.id).slice(0,8)) + '</td>' +
+      '<td><span class="pill ' + pillClass + '">' + esc(r.status) + '</span></td>' +
+      '<td>' + esc(r.worker) + '</td>' +
+      '<td>' + esc(r.runtime) + '</td>' +
+      '<td>' + (r.retries == null ? '<span class="muted">not tracked</span>' : r.retries) + '</td>' +
+      '<td class="reason">' + esc(r.reason) + '</td></tr>';
+  }).join('');
+  $('workTable').innerHTML = '<table><tr><th>Job</th><th>Status</th><th>Worker</th><th>Runtime</th><th>Retries</th><th>Why queued / warning</th></tr>' + trs + '</table>';
+}
+
+$('workTable').addEventListener('click', function(e){
+  var tr = e.target.closest('tr.clickable'); if(!tr) return;
+  showWhyThisRanThere(tr.dataset.job);
+});
+
+async function showWhyThisRanThere(jobId){
+  $('modalBody').innerHTML = '<p class="muted">Loading...</p>';
+  $('modalBg').hidden = false;
+  try {
+    var detail = await api('/spine/task/' + encodeURIComponent(jobId));
+    var events = detail.events || [];
+    var decided = events.filter(function(e){ return e.type === 'placement_decided'; }).pop();
+    if(!decided){ $('modalBody').innerHTML = '<p class="muted">No placement decision recorded for this job (it may predate this feature, or was claimed via the per-worker fallback path).</p>'; return; }
+    var d = decided.data, b = d.breakdown || {};
+    var terms = [
+      ['priority', b.priority], ['latency_penalty', -b.latency_penalty], ['transfer_penalty', -b.transfer_penalty],
+      ['quality_bonus', b.quality_bonus], ['fit_downgrade_penalty', -b.fit_downgrade_penalty], ['cost_penalty', -b.cost_penalty],
+    ].filter(function(t){ return t[1] != null; });
+    var termRows = terms.map(function(t){ return '<div class="k">' + t[0] + '</div><div>' + (t[1] >= 0 ? '+' : '') + fmt(t[1]) + '</div>'; }).join('');
+    var rejected = (d.rejected || []).map(function(r){ return '<div class="k">' + esc(r.worker) + '</div><div class="reason">' + esc(r.reason) + '</div>'; }).join('');
+    $('modalBody').innerHTML =
+      '<div class="section"><h3>Chosen worker</h3><div>' + esc(d.chosen_worker) + ' &mdash; total score <b>' + fmt(b.total) + '</b></div></div>' +
+      '<div class="section"><h3>Score breakdown</h3><div class="breakdown">' + termRows + '</div></div>' +
+      (d.runner_up ? '<div class="section"><h3>Runner-up</h3><div>' + esc(d.runner_up.worker) + ' scored ' + fmt(d.runner_up.score) + ' &mdash; the next-best machine for this job on its own terms, not necessarily what the global solve would try next.</div></div>' : '') +
+      (rejected ? '<div class="section"><h3>Rejected</h3><div class="breakdown">' + rejected + '</div></div>' : '');
+  } catch(e){
+    $('modalBody').innerHTML = '<p class="err">Could not load: ' + esc(e.message) + '</p>';
+  }
+}
+$('modalClose').addEventListener('click', function(){ $('modalBg').hidden = true; });
+$('modalBg').addEventListener('click', function(e){ if(e.target === $('modalBg')) $('modalBg').hidden = true; });
+
+var RELIABILITY_TYPES = {requeued:1, failed:1, suspected_hung:1, unschedulable:1};
+var lastReliSeq = 0, reliRows = [];
+async function refreshReliability(){
+  try {
+    var data = await api('/spine/events?since_seq=' + (reliRows.length ? 0 : 0));
+    var events = (data.events || []).filter(function(e){ return RELIABILITY_TYPES[e.type]; });
+    reliRows = events.slice(-200).reverse();
+    renderReliability();
+  } catch(e){ /* non-fatal; fleet/workloads tabs still work */ }
+}
+function renderReliability(){
+  if(!reliRows.length){ $('reliTable').innerHTML = '<div class="empty">No reliability events yet &mdash; nothing has died, been requeued, or warned.</div>'; return; }
+  var rows = reliRows.map(function(e){
+    var detail = e.data && e.data.reason ? e.data.reason : JSON.stringify(e.data || {});
+    return '<tr><td>' + new Date(e.timestamp * 1000).toLocaleTimeString() + '</td><td><span class="pill failed">' + esc(e.type) + '</span></td><td class="mono">' + esc(String(e.task_id).slice(0,8)) + '</td><td>' + esc(e.node_id || '-') + '</td><td class="reason">' + esc(detail) + '</td></tr>';
+  }).join('');
+  $('reliTable').innerHTML = '<table><tr><th>Time</th><th>Event</th><th>Job</th><th>Worker</th><th>Detail</th></tr>' + rows + '</table>';
+}
+
+$('signinForm').addEventListener('submit', function(e){ e.preventDefault(); var t = $('apiKey').value.trim(); if(t) signIn(t); });
+$('signOut').addEventListener('click', signOut);
+
+showApp(false);
+if(token) signIn(token);
+})();
+</script>
+</body>
+</html>

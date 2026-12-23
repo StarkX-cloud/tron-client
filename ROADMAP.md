@@ -1986,3 +1986,68 @@ technical design behind each phase.
   global bound to the exact module object, not merely the string
   `"__main__"`. 5 new tests (`tests/test_serializer_safety.py`). Full
   suite: 595 passed (was 591), 5 skipped, 0 failed.
+- [x] **(2026-12-23) Closed audit item 8 ("persist the placement
+  decision") and shipped a first customer dashboard (audit item 9,
+  section E), scoped to what's actually real.** Full spec in
+  [writeup/product-readiness-audit.md](writeup/product-readiness-audit.md)'s
+  section E.
+  - `tron/spine/matcher.py`: `score_pair`'s arithmetic was computed fresh
+    every match cycle and thrown away. `score_breakdown()` is now the one
+    real implementation (every term, plus the gate name for an infeasible
+    pair); `score_pair()` is a thin wrapper over it (`["total"]`) so the
+    two can never drift apart. `match_jobs_to_workers_with_detail()`
+    wraps the Hungarian solve the same way, additionally returning, per
+    assigned job: the chosen worker's full breakdown, the runner-up (the
+    second-best *individual* score for that job — stated honestly as not
+    necessarily what the global solve would try next, since this module
+    exists specifically because greedy per-job argmax is provably
+    suboptimal; see its own worked example), and every other considered
+    worker's score or rejection reason. `match_jobs_to_workers()` is now
+    a wrapper over this, dropping the detail — one function, not two,
+    same reasoning as `score_pair`.
+  - `queue_server.py`'s `_run_match_cycle` emits a `placement_decided`
+    spine event with this detail, but **only for a job that actually
+    clears the load shaper and lands in `pending_assignment`** — a
+    decision the shaper vetoes that same cycle isn't the real decision
+    and would mislead a reader of the event log.
+  - Real third state found while building the dashboard and fixed in the
+    same pass: a job the match cycle has already decided (sitting in
+    `pending_assignment`, waiting on its worker's own `/next_job` poll)
+    was invisible to both `/queue` and `/running` — it would appear to
+    vanish between the two. `/queue` now also returns `pending: [{job_id,
+    worker_name}]` for exactly this state.
+  - `tron/dashboard/` (served at `/dashboard`, mounted the same way as
+    `/grid` and `/console`): a static page, no build step, backed
+    entirely by endpoints that already existed
+    (`/workers`, `/topology`, `/queue`, `/running`, `/history`,
+    `/spine/events`, `/spine/task/{id}`) plus the one new `pending` field
+    above. Three tabs: **Fleet** (name, location, status, measured
+    latency/bandwidth/memory, type, current job, last heartbeat — offline
+    workers flagged, unmeasured values shown as "not measured yet", never
+    a fabricated 0); **Workloads** (queued / assigned / running / done,
+    with the real "why is this queued?" reason already in
+    `unschedulable_reason`/`hung_warning`, and a click-through to the new
+    "why this ran there" decision detail); **Reliability** (every
+    `requeued`, `failed`, `suspected_hung` and `unschedulable` spine event,
+    live). Verified against a real running server in the browser pane,
+    not just read — including a genuine mid-session server restart to
+    confirm the reliability timeline's `master_restart` requeue events
+    render correctly.
+  - **Honestly left out of v1, matching the audit's own framing:**
+    per-worker utilization time-series (section E.6 — the rollup doesn't
+    exist; the event log has the raw material, nothing aggregates it),
+    the what-if sliders (E.4 — server-side `/scheduler/whatif` already
+    exists; this pass didn't build a non-3D surface for it), a cost panel
+    (E.7 — a real rate-card cost model now exists, unlike when the audit
+    was written, but this pass didn't wire it into the dashboard), the
+    Grid replay tab (E.8 — already live at `/grid`, just not embedded
+    here), and account/key-rotation (E.9). "Agent version" and
+    "jobs completed today" from the fleet spec (E.1) are left out rather
+    than shown as a fake value, since the server doesn't track either
+    today. 8 new tests (`tests/test_placement_decision_detail.py`): the
+    breakdown/score-pair agreement, the named gate for an infeasible pair,
+    runner-up and rejected-worker detail, a real `placement_decided`
+    event end-to-end through `TestClient`, that event correctly withheld
+    when the load shaper vetoes the placement, and the new `pending` field
+    appearing and clearing. Full suite: 603 passed (was 595), 5 skipped,
+    0 failed.

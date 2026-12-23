@@ -308,19 +308,57 @@ def score_pair(
     hand-reimplemented "old" scorer that could silently drift from what
     actually shipped before. Defaults to `True`: production code always
     gets the real check unless a caller deliberately asks not to.
+
+    A thin wrapper around `score_breakdown` — the two can never disagree
+    about a pair's score, since this just reads `["total"]` off it.
+    """
+    return score_breakdown(
+        job, worker_name, worker, topology, master_node=master_node,
+        outcome_log=outcome_log, memory_aware=memory_aware,
+        rate_card=rate_card, runtime_history=runtime_history,
+        cost_penalty_weight=cost_penalty_weight,
+    )["total"]
+
+
+def score_breakdown(
+    job: dict,
+    worker_name: str,
+    worker: dict,
+    topology: TopologyMap,
+    master_node: str = "master",
+    outcome_log=None,
+    memory_aware: bool = True,
+    rate_card=None,
+    runtime_history=None,
+    cost_penalty_weight: float = DEFAULT_COST_PENALTY_WEIGHT,
+) -> dict:
+    """Same decision as `score_pair`, but every term that sums to it, plus
+    why a pair was ruled infeasible in words — the real data behind the
+    product-readiness audit's "why this ran there" screen (section E.3):
+    "the score breakdown that actually decided it... which gates each
+    rejected worker failed." Audit item 8 ("persist the placement
+    decision") exists because this was computed and thrown away every
+    cycle; this is that same arithmetic, kept instead of discarded.
+
+    `score_pair` is now a thin wrapper over this (`["total"]`), not a
+    parallel implementation — the one real risk with a "breakdown"
+    function like this is it quietly drifting from the score that
+    actually decided placement, and the only way to make that structurally
+    impossible is for there to be one function, not two.
     """
     if job.get("gpu") and not worker.get("gpu"):
-        return INFEASIBLE_SCORE
+        return {"feasible": False, "reason": "gpu required but this worker has none", "total": INFEASIBLE_SCORE}
 
     # Same order as infeasibility_reason: a placement constraint (site,
     # provider, data residency — tron/spine/placement.py) is checked
     # before capacity, so the two functions can never disagree about
     # which gate actually rejected a pair.
-    if placement_denial_reason(job, worker, worker_name) is not None:
-        return INFEASIBLE_SCORE
+    denial = placement_denial_reason(job, worker, worker_name)
+    if denial is not None:
+        return {"feasible": False, "reason": denial, "total": INFEASIBLE_SCORE}
 
     if memory_aware and not memory_fits(job, worker_name, worker, topology):
-        return INFEASIBLE_SCORE
+        return {"feasible": False, "reason": "required memory exceeds this worker's capacity", "total": INFEASIBLE_SCORE}
 
     priority = float(job.get("priority", 1))
     weight = float(job.get("compute_weight", job.get("memory_gb", 1)))
@@ -350,13 +388,30 @@ def score_pair(
         cost_penalty = 0.0
     else:
         if _exceeds_budget(job, predicted_cost):
-            return INFEASIBLE_SCORE
+            return {
+                "feasible": False,
+                "reason": f"predicted cost ${predicted_cost:.4f} exceeds this job's max_cost_usd",
+                "total": INFEASIBLE_SCORE,
+            }
         cost_penalty = predicted_cost * cost_penalty_weight
 
-    return (
+    total = (
         priority - penalty - bandwidth_penalty + quality_bonus
         - downgrade_penalty - cost_penalty
     )
+    return {
+        "feasible": True,
+        "reason": None,
+        "priority": priority,
+        "latency_penalty": penalty,
+        "transfer_penalty": bandwidth_penalty,
+        "quality_bonus": quality_bonus,
+        "fit_downgrade_penalty": downgrade_penalty,
+        "planned_dtype": planned_dtype,
+        "predicted_cost_usd": predicted_cost,
+        "cost_penalty": cost_penalty,
+        "total": total,
+    }
 
 
 def match_jobs_to_workers(
@@ -385,30 +440,106 @@ def match_jobs_to_workers(
     `benchmarks/memory_aware_placement.py`'s baseline comparison; real
     callers always want the default.
     """
+    assignments, _ = match_jobs_to_workers_with_detail(
+        jobs, idle_workers, topology, master_node=master_node,
+        outcome_log=outcome_log, memory_aware=memory_aware,
+        rate_card=rate_card, runtime_history=runtime_history,
+        cost_penalty_weight=cost_penalty_weight,
+    )
+    return assignments
+
+
+def match_jobs_to_workers_with_detail(
+    jobs: list[dict],
+    idle_workers: dict[str, dict],
+    topology: TopologyMap,
+    master_node: str = "master",
+    outcome_log=None,
+    memory_aware: bool = True,
+    rate_card=None,
+    runtime_history=None,
+    cost_penalty_weight: float = DEFAULT_COST_PENALTY_WEIGHT,
+) -> tuple[list[tuple[str, str]], dict[str, dict]]:
+    """Same assignment as `match_jobs_to_workers`, plus — for every job
+    that got assigned — the decision detail behind the product-readiness
+    audit's "why this ran there" screen: the chosen worker's full score
+    breakdown, the runner-up (the *second-highest-scoring individual
+    worker for this job*, not necessarily what the Hungarian solve would
+    place next — see the caveat below), and every other considered
+    worker's outcome (its score if feasible, or the gate that rejected it).
+
+    `match_jobs_to_workers` is now a thin wrapper over this (dropping the
+    detail) for the same "one function, not two" reason `score_pair` is a
+    wrapper over `score_breakdown`.
+
+    **Honest caveat, worth stating explicitly:** this module exists
+    because a greedy "take each job's individual best pair" approach is
+    provably suboptimal (see this file's own worked example above) — the
+    Hungarian solve may globally choose a worker for a job that is *not*
+    that job's individual highest score, precisely when doing so frees up
+    a better pairing elsewhere. The "runner-up" here is computed
+    per-job, independent of the global solve, so it answers "what was the
+    next-best machine for this job on its own terms" — a real and useful
+    number for a human reading a decision — not "what the matcher would
+    have tried next had this pairing failed."
+    """
     if not jobs or not idle_workers:
-        return []
+        return [], {}
 
     worker_names = list(idle_workers.keys())
     n_jobs = len(jobs)
     n_workers = len(worker_names)
 
     cost = np.zeros((n_jobs, n_workers))
+    breakdowns = [[None] * n_workers for _ in range(n_jobs)]
     for i, job in enumerate(jobs):
         for j, worker_name in enumerate(worker_names):
-            score = score_pair(
+            breakdown = score_breakdown(
                 job, worker_name, idle_workers[worker_name], topology, master_node,
                 outcome_log=outcome_log, memory_aware=memory_aware,
                 rate_card=rate_card, runtime_history=runtime_history,
                 cost_penalty_weight=cost_penalty_weight,
             )
-            cost[i, j] = -score  # linear_sum_assignment minimizes; we want to maximize score
+            breakdowns[i][j] = breakdown
+            cost[i, j] = -breakdown["total"]  # linear_sum_assignment minimizes; we want to maximize score
 
     row_indices, col_indices = linear_sum_assignment(cost)
 
     assignments = []
+    detail_by_job_id = {}
     for row, col in zip(row_indices, col_indices):
         score = -cost[row, col]
         if score <= INFEASIBLE_SCORE:
             continue  # this pairing broke a hard constraint; leave both unmatched
-        assignments.append((jobs[row]["id"], worker_names[col]))
-    return assignments
+        job_id = jobs[row]["id"]
+        chosen_worker = worker_names[col]
+        assignments.append((job_id, chosen_worker))
+
+        others = []
+        for j, worker_name in enumerate(worker_names):
+            if worker_name == chosen_worker:
+                continue
+            b = breakdowns[row][j]
+            others.append({
+                "worker": worker_name,
+                "feasible": b["feasible"],
+                "reason": b["reason"],
+                "score": b["total"] if b["feasible"] else None,
+            })
+        runner_up = max(
+            (o for o in others if o["feasible"]),
+            key=lambda o: o["score"],
+            default=None,
+        )
+
+        detail_by_job_id[job_id] = {
+            "chosen_worker": chosen_worker,
+            "breakdown": breakdowns[row][col],
+            "runner_up": (
+                {"worker": runner_up["worker"], "score": runner_up["score"]}
+                if runner_up is not None else None
+            ),
+            "rejected": [o for o in others if not o["feasible"]],
+        }
+
+    return assignments, detail_by_job_id
