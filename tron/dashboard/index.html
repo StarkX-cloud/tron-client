@@ -88,6 +88,7 @@ tr.clickable:hover td{background:rgba(124,157,255,.06)}
       <button class="tab active" data-tab="fleet" type="button">Fleet</button>
       <button class="tab" data-tab="workloads" type="button">Workloads</button>
       <button class="tab" data-tab="reliability" type="button">Reliability</button>
+      <button class="tab" data-tab="utilization" type="button">Utilization</button>
     </nav>
 
     <section class="card" data-panel="fleet">
@@ -106,6 +107,12 @@ tr.clickable:hover td{background:rgba(124,157,255,.06)}
       <div class="row" style="justify-content:space-between"><h2>Reliability timeline</h2><span class="foot" id="updated3"></span></div>
       <div id="reliTable"></div>
       <p class="foot">Every worker death, requeue, give-up and suspected-hung warning from the spine log — the real record of what the pool survived, not a summary of it.</p>
+    </section>
+
+    <section class="card" data-panel="utilization" hidden>
+      <div class="row" style="justify-content:space-between"><h2>Utilization (trailing hour)</h2><span class="foot" id="updated4"></span></div>
+      <div id="utilTable"></div>
+      <p class="foot">"Idle" here means not observed running a job in this window — the spine log keeps no durable heartbeat history, so a worker that was genuinely offline the whole hour looks the same as one that was online with nothing to do.</p>
     </section>
   </div>
 </div>
@@ -177,8 +184,9 @@ async function refresh(){
     renderFleet(workers, topology);
     renderWorkloads(queue.queue, queue.pending || [], running, history.jobs);
     var now = Date.now();
-    $('updated').textContent = $('updated2').textContent = $('updated3').textContent = 'Updated ' + new Date(now).toLocaleTimeString();
+    $('updated').textContent = $('updated2').textContent = $('updated3').textContent = $('updated4').textContent = 'Updated ' + new Date(now).toLocaleTimeString();
     refreshReliability(); // separate: only needs /spine/events, no need to block the rest
+    refreshUtilization(); // separate: its own endpoint, no need to block the rest
   } catch(e){
     if(e.status === 401){ signOut(); $('signinErr').textContent = 'Session ended. Sign in again.'; }
   }
@@ -299,6 +307,24 @@ function renderReliability(){
     return '<tr><td>' + new Date(e.timestamp * 1000).toLocaleTimeString() + '</td><td><span class="pill failed">' + esc(e.type) + '</span></td><td class="mono">' + esc(String(e.task_id).slice(0,8)) + '</td><td>' + esc(e.node_id || '-') + '</td><td class="reason">' + esc(detail) + '</td></tr>';
   }).join('');
   $('reliTable').innerHTML = '<table><tr><th>Time</th><th>Event</th><th>Job</th><th>Worker</th><th>Detail</th></tr>' + rows + '</table>';
+}
+
+async function refreshUtilization(){
+  try {
+    var data = await api('/utilization?window_seconds=3600');
+    renderUtilization(data.workers || {});
+  } catch(e){ /* non-fatal; other tabs still work */ }
+}
+function renderUtilization(workers){
+  var names = Object.keys(workers).sort();
+  if(!names.length){ $('utilTable').innerHTML = '<div class="empty">No worker has run a job in the last hour yet.</div>'; return; }
+  var rows = names.map(function(name){
+    var w = workers[name];
+    var total = w.busy_seconds + w.idle_seconds;
+    var busyPct = total > 0 ? Math.round(w.busy_seconds / total * 100) : 0;
+    return '<tr><td>' + esc(name) + '</td><td>' + busyPct + '%</td><td>' + fmt(w.busy_seconds / 60) + ' min</td><td>' + fmt(w.idle_seconds / 60) + ' min</td><td>' + w.jobs_completed + '</td><td>' + fmt(w.jobs_per_hour) + '</td></tr>';
+  }).join('');
+  $('utilTable').innerHTML = '<table><tr><th>Worker</th><th>Busy</th><th>Busy (min)</th><th>Idle (min)</th><th>Completed</th><th>Jobs/hour</th></tr>' + rows + '</table>';
 }
 
 $('signinForm').addEventListener('submit', function(e){ e.preventDefault(); var t = $('apiKey').value.trim(); if(t) signIn(t); });

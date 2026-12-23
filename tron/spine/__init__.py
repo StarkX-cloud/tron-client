@@ -26,6 +26,7 @@ from .matcher import (
 from .fit import FitChoice, best_fit, is_shrinkable, precision_ladder, sanitize_memory_by_dtype
 from .cost import CalibrationLog, CalibrationRecord, RateCard, RuntimeHistory, RuntimePrediction
 from .placement import placement_allowed, placement_denial_reason, sanitize_str_list
+from .utilization import compute_worker_utilization
 
 __all__ = [
     "Artifact",
@@ -54,4 +55,5 @@ __all__ = [
     "placement_allowed",
     "placement_denial_reason",
     "sanitize_str_list",
+    "compute_worker_utilization",
 ]
